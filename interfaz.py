@@ -1,51 +1,66 @@
+
 import sys
 import ctypes
 import os
 import tkinter as tk
 import atexit
+import threading
+import itertools
+import traceback
 
-# =========================
-# PALETA DE COLORES (CORPORATIVO)
-# =========================
-COLOR_FONDO = "#365E93"
-COLOR_PANEL = "#34495E"
+# ==========================================
+# CONFIGURACIÓN CORPORATIVA
+# ==========================================
+
+COLOR_FONDO = "#14243A"
+COLOR_PANEL = "#1E334D"
+COLOR_PANEL_SECUNDARIO = "#263F5B"
+COLOR_PRINCIPAL = "#2D8CDB"
+COLOR_HOVER = "#45A3ED"
+COLOR_NARANJA = "#E67E22"
+COLOR_VERDE = "#27AE60"
+COLOR_ROJO = "#E74C3C"
 COLOR_TEXTO = "#FFFFFF"
-COLOR_PRINCIPAL = "#2C3E50"
-COLOR_NARANJA = "#e67e22"
-COLOR_HOVER = "#fa9e4e"
+COLOR_SECUNDARIO = "#A9BCD0"
 
-# =========================
+# ==========================================
 # EVITAR DOBLE INSTANCIA
-# =========================
-mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "NUSE-123-UNIQUE-MUTEX")
+# ==========================================
+
+mutex = ctypes.windll.kernel32.CreateMutexW(
+    None, False, "NUSE-123-UNIQUE-MUTEX"
+)
+
 last_error = ctypes.windll.kernel32.GetLastError()
 
 if last_error == 183:
-    # =========================
-    # TRAER VENTANA AL FRENTE
-    # =========================
+
     user32 = ctypes.windll.user32
 
-    # Buscar ventana por título
-    hwnd = user32.FindWindowW(None, "Sistema de Reportes SOC")
+    hwnd = user32.FindWindowW(
+        None, "Sistema de Reportes SOC"
+    )
 
     if hwnd:
-        user32.ShowWindow(hwnd, 9)   # 9 = restaurar
+        user32.ShowWindow(hwnd, 9)
         user32.SetForegroundWindow(hwnd)
 
     sys.exit()
 
+
 def cerrar_mutex():
     try:
         ctypes.windll.kernel32.CloseHandle(mutex)
-    except:
+    except Exception:
         pass
+
 
 atexit.register(cerrar_mutex)
 
-# =========================
-# RUTA BASE (PYINSTALLER)
-# =========================
+# ==========================================
+# RUTA BASE
+# ==========================================
+
 if getattr(sys, "frozen", False):
     base_dir = os.path.dirname(sys.executable)
 else:
@@ -55,131 +70,526 @@ os.chdir(base_dir)
 
 from generar_informe import generar_informe
 
-# =========================
-# MENSAJE EMERGENTE
-# =========================
-def mostrar_mensaje_auto(texto, duracion=2000):
-    popup = tk.Toplevel()
-    popup.title("Proceso terminado")
-    popup.geometry("320x110")
-    popup.configure(bg=COLOR_PANEL)
+# ==========================================
+# VENTANA PRINCIPAL
+# ==========================================
 
-    label = tk.Label(
-        popup,
-        text=texto,
-        bg=COLOR_PANEL,
-        fg=COLOR_TEXTO,
-        font=("Segoe UI", 10)
-    )
-    label.pack(expand=True)
+ventana = tk.Tk()
 
-    popup.update_idletasks()
-    x = (popup.winfo_screenwidth() // 2) - 160
-    y = (popup.winfo_screenheight() // 2) - 55
-    popup.geometry(f"+{x}+{y}")
+ventana.title("Sistema de Reportes SOC")
+ventana.geometry("480x560")
+ventana.resizable(False, False)
+ventana.configure(bg=COLOR_FONDO)
 
-    popup.after(duracion, popup.destroy)
+# ==========================================
+# PERSONALIZAR BARRA DE WINDOWS
+# ==========================================
 
-# =========================
-# LÓGICA
-# =========================
-def ejecutar_informe():
-
-    turno = turno_var.get()
-
-    if turno == "":
-        mostrar_mensaje_auto("Seleccione un turno")
-        return
+def personalizar_barra_windows():
 
     try:
-        generar_informe(turno)
 
-        mostrar_mensaje_auto(
-            "Proceso finalizado. Revise la carpeta de salida."
+        # Obtener el identificador de la ventana principal
+        hwnd = ctypes.windll.user32.GetAncestor(
+            ventana.winfo_id(),
+            2  # GA_ROOT
         )
+
+        dwm = ctypes.windll.dwmapi
+
+        # Configurar la función de Windows
+        dwm.DwmSetWindowAttribute.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_uint
+        ]
+
+        dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+
+        # Activar modo oscuro
+        valor_oscuro = ctypes.c_int(1)
+
+        resultado = dwm.DwmSetWindowAttribute(
+            hwnd,
+            20,
+            ctypes.byref(valor_oscuro),
+            ctypes.sizeof(valor_oscuro)
+        )
+
+        # Intentar atributo alternativo para versiones anteriores
+        if resultado != 0:
+
+            resultado = dwm.DwmSetWindowAttribute(
+                hwnd,
+                19,
+                ctypes.byref(valor_oscuro),
+                ctypes.sizeof(valor_oscuro)
+            )
+
+        # Cambiar color de la barra de título
+        color_titulo = ctypes.c_uint32(0x003A2414)
+
+        resultado_color = dwm.DwmSetWindowAttribute(
+            hwnd,
+            35,
+            ctypes.byref(color_titulo),
+            ctypes.sizeof(color_titulo)
+        )
+
+        # Cambiar color del texto de la barra
+        color_texto = ctypes.c_uint32(0x00FFFFFF)
+
+        resultado_texto = dwm.DwmSetWindowAttribute(
+            hwnd,
+            36,
+            ctypes.byref(color_texto),
+            ctypes.sizeof(color_texto)
+        )
+
+        print("Personalización de barra de Windows:")
+        print("Modo oscuro:", resultado)
+        print("Color de título:", resultado_color)
+        print("Color de texto:", resultado_texto)
 
     except Exception as e:
 
-        import traceback
+        print("Error al personalizar la barra:", e)
 
-        error = traceback.format_exc()
+# Centrar ventana
+ventana.update_idletasks()
 
-        with open("error_informe.txt", "w", encoding="utf-8") as archivo:
-            archivo.write(error)
+x = (ventana.winfo_screenwidth() - 480) // 2
+y = (ventana.winfo_screenheight() - 560) // 2
 
-        mostrar_mensaje_auto(
-            f"Error al generar informe: {str(e)}",
-            duracion=5000
+ventana.geometry(f"480x560+{x}+{y}")
+
+# ==========================================
+# VARIABLES
+# ==========================================
+
+turno_var = tk.StringVar(value="")
+procesando = False
+animacion_activa = False
+animacion_puntos = itertools.cycle([".", "..", "..."])
+
+# ==========================================
+# FUNCIONES VISUALES
+# ==========================================
+
+def actualizar_estado(mensaje, color=COLOR_SECUNDARIO):
+
+    estado_label.config(
+        text=f"● {mensaje}",
+        fg=color
+    )
+
+
+def animar_proceso():
+
+    if not animacion_activa:
+        return
+
+    puntos = next(animacion_puntos)
+
+    estado_label.config(
+        text=f"● Generando informe{puntos}",
+        fg=COLOR_NARANJA
+    )
+
+    ventana.after(400, animar_proceso)
+
+
+def bloquear_interfaz():
+
+    boton.config(
+        text="PROCESANDO...",
+        bg=COLOR_PANEL_SECUNDARIO,
+        fg=COLOR_SECUNDARIO,
+        state="disabled",
+        cursor="watch"
+    )
+
+    for radio in radios:
+        radio.config(state="disabled")
+
+    actualizar_estado(
+        "Preparando generación del informe...",
+        COLOR_NARANJA
+    )
+
+
+def habilitar_interfaz():
+
+    boton.config(
+        text="GENERAR INFORME",
+        bg=COLOR_NARANJA,
+        fg=COLOR_TEXTO,
+        state="normal",
+        cursor="hand2"
+    )
+
+    for radio in radios:
+        radio.config(state="normal")
+
+
+def mostrar_resultado(exito, turno, error=None):
+
+    global procesando, animacion_activa
+
+    procesando = False
+    animacion_activa = False
+
+    habilitar_interfaz()
+
+    if exito:
+
+        boton.config(
+            text="INFORME GENERADO ✓",
+            bg=COLOR_VERDE
         )
 
-# =========================
-# VENTANA PRINCIPAL
-# =========================
-ventana = tk.Tk()
-ventana.title("Sistema de Reportes SOC")
-ventana.geometry("420x270")
-ventana.configure(bg=COLOR_FONDO)
+        actualizar_estado(
+            f"✓ Informe de turno {turno} generado correctamente.",
+            COLOR_VERDE
+        )
 
-titulo = tk.Label(
+        ventana.after(
+            3000,
+            restaurar_boton
+        )
+
+    else:
+
+        boton.config(
+            text="ERROR AL GENERAR",
+            bg=COLOR_ROJO
+        )
+
+        actualizar_estado(
+            "✕ No se pudo generar el informe. Revise el registro.",
+            COLOR_ROJO
+        )
+
+        ventana.after(
+            3000,
+            restaurar_boton
+        )
+
+
+def restaurar_boton():
+
+    if not procesando:
+        boton.config(
+            text="GENERAR INFORME",
+            bg=COLOR_NARANJA
+        )
+
+
+# ==========================================
+# GENERACIÓN EN SEGUNDO PLANO
+# ==========================================
+
+
+# ==========================================
+# GENERACIÓN EN SEGUNDO PLANO
+# ==========================================
+
+def ejecutar_informe():
+
+    global procesando, animacion_activa
+
+    if procesando:
+        return
+
+    turno = turno_var.get()
+
+    if not turno:
+
+        actualizar_estado(
+            "Seleccione un turno antes de continuar.",
+            COLOR_ROJO
+        )
+
+        return
+
+    procesando = True
+    animacion_activa = True
+
+    turno_nombre = turno.capitalize()
+
+    turno_horario = {
+        "mañana": "Mañana",
+        "tarde": "Tarde",
+        "noche": "Noche"
+    }.get(turno, turno_nombre)
+
+    bloquear_interfaz()
+
+    actualizar_estado(
+        f"Preparando informe del turno: {turno_horario}",
+        COLOR_NARANJA
+    )
+
+    # Iniciar animación
+    animar_proceso()
+
+    def trabajo():
+
+        try:
+
+            generar_informe(turno)
+
+            ventana.after(
+                0,
+                lambda: mostrar_resultado(
+                    True, turno_horario
+                )
+            )
+
+        except Exception:
+
+            error = traceback.format_exc()
+
+            with open(
+                "error_informe.txt",
+                "w",
+                encoding="utf-8"
+            ) as archivo:
+                archivo.write(error)
+
+            ventana.after(
+                0,
+                lambda: mostrar_resultado(
+                    False, turno_horario, error
+                )
+            )
+
+    threading.Thread(
+        target=trabajo,
+        daemon=True
+    ).start()
+
+
+# ==========================================
+# ENCABEZADO
+# ==========================================
+
+encabezado = tk.Frame(
     ventana,
-    text="SISTEMA AUTOMATIZADO DE INFORMES",
-    font=("Segoe UI", 12, "bold"),
-    bg=COLOR_FONDO,
-    fg=COLOR_TEXTO
+    bg=COLOR_FONDO
 )
-titulo.pack(pady=12)
 
-turno_var = tk.StringVar()
+encabezado.pack(fill="x", pady=(25, 5))
 
 tk.Label(
-    ventana,
-    text="Seleccione turno",
+    encabezado,
+    text="SISTEMA DE REPORTES SOC",
+    font=("Segoe UI", 17, "bold"),
     bg=COLOR_FONDO,
-    fg=COLOR_TEXTO,
-    font=("Segoe UI", 9)
+    fg=COLOR_TEXTO
 ).pack()
 
-for texto, valor in [("Mañana","mañana"),("Tarde","tarde"),("Noche","noche")]:
-    tk.Radiobutton(
-        ventana,
+tk.Label(
+    encabezado,
+    text="PLATAFORMA AUTOMATIZADA DE INFORMES",
+    font=("Segoe UI", 8),
+    bg=COLOR_FONDO,
+    fg=COLOR_SECUNDARIO
+).pack(pady=5)
+
+
+# ==========================================
+# PANEL PRINCIPAL
+# ==========================================
+
+panel = tk.Frame(
+    ventana,
+    bg=COLOR_PANEL,
+    highlightthickness=1,
+    highlightbackground="#36516E"
+)
+
+panel.pack(
+    fill="both",
+    expand=True,
+    padx=30,
+    pady=(10,5)
+)
+
+tk.Label(
+    panel,
+    text="GENERACIÓN DE INFORMES",
+    font=("Segoe UI", 12, "bold"),
+    bg=COLOR_PANEL,
+    fg=COLOR_TEXTO
+).pack(pady=(22, 5))
+
+tk.Label(
+    panel,
+    text="Seleccione el horario que desea procesar",
+    font=("Segoe UI", 9),
+    bg=COLOR_PANEL,
+    fg=COLOR_SECUNDARIO
+).pack(pady=(0, 15))
+
+
+# ==========================================
+# SELECCIÓN DE TURNOS
+# ==========================================
+
+radios = []
+
+for texto, valor in [
+    ("TURNO MAÑANA", "mañana"),
+    ("TURNO TARDE", "tarde"),
+    ("TURNO NOCHE", "noche")
+]:
+
+    radio = tk.Radiobutton(
+        panel,
         text=texto,
         variable=turno_var,
         value=valor,
-        bg=COLOR_FONDO,
+        bg=COLOR_PANEL_SECUNDARIO,
         fg=COLOR_TEXTO,
-        selectcolor=COLOR_PANEL,
-        activebackground=COLOR_FONDO,
-        font=("Segoe UI", 9)
-    ).pack(anchor="w", padx=40)
+        selectcolor=COLOR_PRINCIPAL,
+        activebackground=COLOR_PANEL_SECUNDARIO,
+        activeforeground=COLOR_TEXTO,
+        font=("Segoe UI", 10, "bold"),
+        anchor="w",
+        padx=15,
+        pady=9,
+        bd=0,
+        cursor="hand2"
+    )
 
-# =========================
-# BOTÓN CORPORATIVO CON HOVER
-# =========================
-def on_enter(e):
-    boton.config(bg=COLOR_HOVER)
+    radio.pack(
+        fill="x",
+        padx=30,
+        pady=4
+    )
 
-def on_leave(e):
-    boton.config(bg=COLOR_NARANJA)
+    radios.append(radio)
+
+
+# ==========================================
+# BOTÓN GENERAR
+# ==========================================
+
+def on_enter(event):
+
+    if not procesando:
+        boton.config(bg=COLOR_HOVER)
+
+
+def on_leave(event):
+
+    if not procesando:
+        boton.config(bg=COLOR_NARANJA)
+
 
 boton = tk.Button(
-    ventana,
+    panel,
     text="GENERAR INFORME",
     command=ejecutar_informe,
-    width=22,
-    height=2,
+    font=("Segoe UI", 11, "bold"),
     bg=COLOR_NARANJA,
-    fg="white",
-    font=("Segoe UI", 10, "bold"),
+    fg=COLOR_TEXTO,
+    activebackground=COLOR_HOVER,
+    activeforeground=COLOR_TEXTO,
     bd=0,
     relief="flat",
-    activebackground=COLOR_HOVER,
-    activeforeground="white",
-    cursor="hand2"
+    cursor="hand2",
+    height=2
 )
 
-boton.pack(pady=18)
+boton.pack(
+    fill="x",
+    padx=30,
+    pady=(20, 15)
+)
 
 boton.bind("<Enter>", on_enter)
 boton.bind("<Leave>", on_leave)
+
+
+# ==========================================
+# INDICADOR DE ESTADO
+# ==========================================
+
+# ==========================================
+# INDICADOR DE ESTADO
+# ==========================================
+
+separador = tk.Frame(
+    panel,
+    bg="#36516E",
+    height=1
+)
+
+separador.pack(
+    fill="x",
+    padx=25,
+    pady=5
+)
+
+tk.Label(
+    panel,
+    text="ESTADO DEL PROCESO",
+    font=("Segoe UI", 8, "bold"),
+    bg=COLOR_PANEL,
+    fg=COLOR_SECUNDARIO
+).pack(pady=(10, 5))
+
+# Contenedor visual para el mensaje de estado
+estado_frame = tk.Frame(
+    panel,
+    bg=COLOR_PANEL_SECUNDARIO,
+    highlightthickness=1,
+    highlightbackground="#36516E"
+)
+
+estado_frame.pack(
+    fill="x",
+    padx=30,
+    pady=(0, 18)
+)
+
+estado_label = tk.Label(
+    estado_frame,
+    text="● Sistema listo para generar informes.",
+    font=("Segoe UI", 9, "bold"),
+    bg=COLOR_PANEL_SECUNDARIO,
+    fg=COLOR_VERDE,
+    wraplength=350,
+    justify="center",
+    padx=10,
+    pady=12
+)
+
+estado_label.pack(fill="x")
+
+# ==========================================
+# PIE DE VENTANA
+# ==========================================
+
+tk.Label(
+    ventana,
+    text="SISTEMA NOC  |  AUTOMATIZACIÓN DE REPORTES",
+    font=("Segoe UI", 8),
+    bg=COLOR_FONDO,
+    fg=COLOR_SECUNDARIO
+).pack(pady=(5, 8))
+
+
+# ==========================================
+# INICIAR
+# ==========================================
+
+animacion_puntos = itertools.cycle([".", "..", "..."])
+
+# Esperar a que Windows termine de crear la ventana
+ventana.after(300, personalizar_barra_windows)
 
 ventana.mainloop()
