@@ -7,6 +7,7 @@ import copy  # Para clonar objetos (en este caso diapositivas)
 import time  # Para pausas del sistema
 from datetime import datetime, timedelta  # Manejo de fechas y tiempos
 import re
+import pythoncom
 
 # Librerías externas
 import pyperclip  # Para leer texto copiado (portapapeles, ej: WhatsApp)
@@ -20,7 +21,11 @@ from pptx.util import Pt, Inches
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR, MSO_AUTO_SIZE
 
+# ERRORES PERSONALIZADOS DEL INFORME
 
+class InformeError(Exception):
+    """Error controlado durante la generación del informe."""
+    pass
 
 # RUTA BASE DEL PROGRAMA
 
@@ -100,11 +105,6 @@ HOJAS_EXCEL = {
         "Amenaza",
         "Estacion",
         "Recomendacion"
-    ],
-
-    "Continuidad": [
-    "Diapositiva",
-    "Texto"
     ]
 }
 
@@ -132,43 +132,29 @@ ESTADO_GENERAL_DEFAULT = [
     RECOMENDACION_DEFAULT
 ]
 
-# TEXTOS PREDETERMINADOS CONTINUIDAD
 
-CONTINUIDAD_DEFAULT = {
+# TEXTO AUTOMÁTICO DE CONTINUIDAD SEGÚN EL TURNO
 
-    "D26": (
-        "Horario: 19:50 h – 07:50 h: La herramienta "
-        "no registró ninguna novedad ni incidencia en el servicio."
-    ),
+def obtener_continuidad_default(turno):
 
-    "D27": (
-        "Horario: 19:50 h – 07:50 h: La herramienta "
-        "no registró ninguna novedad ni incidencia en el servicio."
-    )
+    mensajes = {
+        "08_AM": (
+            "Horario 19:50 – 07:50 h: La herramienta no registró "
+            "ninguna novedad ni incidencia en el servicio."
+        ),
 
-}
+        "02_PM": (
+            "Horario 07:50 – 13:50 h: La herramienta no registró "
+            "ninguna novedad ni incidencia en el servicio."
+        ),
 
+        "08_PM": (
+            "Horario 13:50 – 19:50 h: La herramienta no registró "
+            "ninguna novedad ni incidencia en el servicio."
+        )
+    }
 
-# CONFIGURACIÓN CONTINUIDAD
-
-# Textos predeterminados de las nuevas diapositivas.
-# Puedes modificarlos desde aquí cuando sea necesario.
-
-TITULO_CONTINUIDAD = (
-    "Verificación de continuidad del servicio herramienta "
-    "de gestión complementaria de ubicación, video llamada "
-    "y otras funcionalidades de servicio ciudadano"
-)
-
-TEXTO_CONTINUIDAD_1 = (
-    "Horario: 19:50 h – 07:50 h: La herramienta "
-    "no registró ninguna novedad ni incidencia en el servicio."
-)
-
-TEXTO_CONTINUIDAD_2 = (
-    "Horario: 19:50 h – 07:50 h: La herramienta "
-    "no registró ninguna novedad ni incidencia en el servicio."
-)
+    return mensajes.get(turno, mensajes["08_AM"])
 
 # Índice original de Novedades antes de insertar las dos páginas.
 # Se mantiene en 26 porque Python empieza a contar desde cero.
@@ -229,86 +215,6 @@ def obtener_slide_por_shape(prs, nombre_shape):
                 return slide
 
     return None
-
-# BUSCAR SHAPES EN EL PATRÓN
-
-def obtener_shape_patron(prs, nombre_shape):
-
-    for master in prs.slide_masters:
-
-        # Buscar directamente en el patrón
-        for shape in master.shapes:
-
-            if shape.name == nombre_shape:
-                return shape
-
-        # Buscar también en los diseños del patrón
-        for layout in master.slide_layouts:
-
-            for shape in layout.shapes:
-
-                if shape.name == nombre_shape:
-                    return shape
-
-    return None
-
-# ACTUALIZAR DIAPOSITIVAS DE CONTINUIDAD
-
-def actualizar_continuidad(prs):
-
-    # Leer los textos personalizados desde Excel
-    textos = leer_textos_continuidad()
-
-    configuracion = [
-        {
-            "codigo": "D26",
-            "texto": textos["D26"]
-        },
-        {
-            "codigo": "D27",
-            "texto": textos["D27"]
-        }
-    ]
-
-    # Actualizar únicamente los cuadros de texto dinámicos
-    for pagina in configuracion:
-
-        codigo = pagina["codigo"]
-
-        # Buscar el cuadro de texto en el Patrón y sus diseños
-        shape_texto = obtener_shape_patron(
-            prs,
-            f"txt-{codigo}"
-        )
-
-        if shape_texto and shape_texto.has_text_frame:
-
-            tf = shape_texto.text_frame
-            tf.clear()
-
-            tf.word_wrap = True
-            tf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
-            tf.vertical_anchor = MSO_ANCHOR.MIDDLE
-
-            p = tf.paragraphs[0]
-            p.alignment = PP_ALIGN.CENTER
-
-            run = p.add_run()
-
-            # Texto obtenido directamente desde Excel
-            run.text = pagina["texto"]
-
-            aplicar_formato(run, size=16)
-
-            print(f"✅ Continuidad {codigo} actualizada.")
-
-        else:
-
-            print(
-                f"⚠ No se encontró txt-{codigo} "
-                "en el Patrón ni en sus diseños."
-            )
-
 
 # DETECTAR TURNO AUTOMATICO
 
@@ -462,16 +368,17 @@ def leer_incidentes():
         wb = load_workbook(RUTA_EXCEL, data_only=True)
 
     # Si está abierto en Excel, lanza este error
-    except PermissionError:
-        print(f"❌ ERROR: El archivo Excel está abierto: {RUTA_EXCEL}")
-        print("Por favor, ciérralo e intenta de nuevo.")
-        time.sleep(5)
-        sys.exit(1)
+    except PermissionError as e:
+        raise InformeError(
+            "No se pudo leer incidentes_mes.xlsx porque está abierto "
+            "o bloqueado. Ciérrelo e intente nuevamente."
+        ) from e
 
     # Cualquier otro error
     except Exception as e:
-        print(f"❌ Error inesperado al abrir el Excel: {e}")
-        return []
+        raise InformeError(
+            f"No se pudo leer el archivo incidentes_mes.xlsx. Detalle: {e}"
+        ) from e
     
     # A partir de aquí garantizo que el libro se cierre
     try:
@@ -520,9 +427,12 @@ def crear_excel_incidentes():
         try:
             wb = load_workbook(RUTA_EXCEL)
 
-        except PermissionError:
-            print("❌ El Excel está abierto.")
-            return
+        except PermissionError as e:
+            raise InformeError(
+                "No se pudo acceder al archivo incidentes_mes.xlsx. "
+                "Es posible que esté abierto en Excel. "
+                "Ciérrelo e intente nuevamente."
+            ) from e
 
     else:
         wb = Workbook()
@@ -547,11 +457,6 @@ def crear_excel_incidentes():
             # Datos iniciales de EstadoGeneral
             if nombre_hoja == "EstadoGeneral":
                 ws.append(ESTADO_GENERAL_DEFAULT)
-
-            # Textos iniciales de Continuidad
-            elif nombre_hoja == "Continuidad":
-                for codigo, texto in CONTINUIDAD_DEFAULT.items():
-                    ws.append([codigo, texto])
 
             continue
 
@@ -584,97 +489,51 @@ def crear_excel_incidentes():
             ws.append(ESTADO_GENERAL_DEFAULT)
             cambio = True
 
-        # VALIDAR TEXTOS DE CONTINUIDAD
-
-        if nombre_hoja == "Continuidad":
-
-            filas_existentes = {}
-
-            for fila in range(2, ws.max_row + 1):
-
-                codigo = ws.cell(row=fila, column=1).value
-
-                if codigo:
-                    filas_existentes[str(codigo).strip().upper()] = fila
-
-            # Agrega los textos que hagan falta sin borrar los existentes
-            for codigo, texto in CONTINUIDAD_DEFAULT.items():
-
-                if codigo not in filas_existentes:
-                    ws.append([codigo, texto])
-
-                else:
-                    fila = filas_existentes[codigo]
-                    celda_texto = ws.cell(row=fila, column=2)
-
-                    if not celda_texto.value:
-                        celda_texto.value = texto
-
         if cambio:
             print(f"🔧 Encabezados reparados: {nombre_hoja}")
 
-    wb.save(RUTA_EXCEL)
-    wb.close()
+    try:
+        wb.save(RUTA_EXCEL)
+
+    except PermissionError as e:
+        raise InformeError(
+            "No se pudo guardar incidentes_mes.xlsx porque está abierto "
+            "o bloqueado por otro proceso. Ciérrelo e intente nuevamente."
+        ) from e
+
+    finally:
+        wb.close()
 
     if archivo_nuevo:
         print("✅ Excel creado correctamente.")
 
-"""# LEER TEXTOS DE CONTINUIDAD DESDE EXCEL
-
-def leer_textos_continuidad():
-
-    # Valores predeterminados
-    textos = CONTINUIDAD_DEFAULT.copy()
-
-    # Nuevo mensaje para la sección de Novedades
-    textos["NOVEDADES"] = ""
-
-    if not os.path.exists(RUTA_EXCEL):
-        return textos
-
-    wb = load_workbook(RUTA_EXCEL, data_only=True)
-
-    try:
-
-        if "Continuidad" not in wb.sheetnames:
-            return textos
-
-        ws = wb["Continuidad"]
-
-        # Leer los códigos y textos desde Excel
-        for fila in ws.iter_rows(min_row=2, max_col=2, values_only=True):
-
-            codigo, texto = fila
-
-            if codigo:
-
-                codigo = str(codigo).strip().upper()
-
-                if codigo in textos and texto is not None:
-                    textos[codigo] = str(texto).strip()
-
-        print("\n===== TEXTOS DE CONTINUIDAD =====")
-        print("Mensaje para Novedades:", textos["NOVEDADES"])
-        print("=================================\n")
-
-        return textos
-
-    finally:
-        wb.close()"""
-
-
 
 # LEER NOVEDADES DESDE EXCEL
 
-def leer_novedades():
+def leer_novedades(turno):
+
+    wb = None
 
     # Si no existe el archivo, retorno vacío
     if not os.path.exists(RUTA_EXCEL):
         return []
 
-    wb = load_workbook(RUTA_EXCEL, data_only=True)
-
     try:
+
+        # Abrir el archivo Excel
+        try:
+            wb = load_workbook(RUTA_EXCEL, data_only=True)
+
+        except PermissionError as e:
+            raise InformeError(
+                "No se pudieron leer las novedades porque incidentes_mes.xlsx "
+                "está abierto o bloqueado. Ciérrelo e intente nuevamente."
+            ) from e
+
+        except Exception as e:
+            raise InformeError(
+                f"No se pudieron leer las novedades del archivo Excel. Detalle: {e}"
+            ) from e
 
         # Verificar que exista la hoja
         if "Novedades" not in wb.sheetnames:
@@ -721,15 +580,20 @@ def leer_novedades():
                 # Agregar novedades habituales
                 novedades.append(texto)
 
-        # Agregar continuidad una sola vez, al final
-        if mensaje_continuidad:
-            novedades.insert(0, mensaje_continuidad)
+        # Si no existe continuidad activa, generar el mensaje según el turno
+        if not mensaje_continuidad:
+            mensaje_continuidad = obtener_continuidad_default(turno)
+
+        # Agregar continuidad al principio de las novedades
+        novedades.insert(0, mensaje_continuidad)
 
         return novedades
 
     finally:
-        wb.close()
 
+        # Cerrar el Excel solamente si se abrió correctamente
+        if wb is not None:
+            wb.close()
 
 # LEER ESTADO GENERAL DESDE EXCEL
 def leer_estado_general():
@@ -790,13 +654,16 @@ def leer_estado_general():
 
         return datos
 
-    except PermissionError:
-        print(f"❌ ERROR: El archivo Excel está abierto: {RUTA_EXCEL}")
-        return None
+    except PermissionError as e:
+        raise InformeError(
+            "No se pudo leer la hoja EstadoGeneral porque incidentes_mes.xlsx "
+            "está abierto o bloqueado. Ciérrelo e intente nuevamente."
+        ) from e
 
     except Exception as e:
-        print(f"❌ Error al abrir Excel: {e}")
-        return None
+        raise InformeError(
+            f"No se pudo leer la información de EstadoGeneral. Detalle: {e}"
+        ) from e
 
     finally:
         if wb is not None:
@@ -1229,7 +1096,7 @@ def calcular_tamano_bloque(novedades):
 
 # ACTUALIZAR DIAPOSITIVA NOVEDADES
 
-def actualizar_diapositiva_26(prs):
+def actualizar_diapositiva_26(prs, turno):
 
     # Novedades ahora está después de las dos páginas nuevas.
     slide_index = INDICE_NOVEDADES + DIAPOSITIVAS_CONTINUIDAD
@@ -1259,7 +1126,7 @@ def actualizar_diapositiva_26(prs):
 
     # OBTENER NOVEDADES DESDE EXCEL
 
-    novedades = leer_novedades()
+    novedades = leer_novedades(turno)
 
     # Si no hay novedades operativas, colocar mensaje predeterminado.
     if not novedades:
@@ -1816,36 +1683,80 @@ def insertar_nombres(prs, disponibles):
             # Ajusta el ancho del cuadro de texto
             shape.width = Inches(4.5)
 
-
 # EXPORTAR A PDF
+
 def exportar_pdf(ruta_pptx, ruta_pdf):
+
     powerpoint = None
+    presentation = None
+    com_inicializado = False
+
     try:
-        # Abre PowerPoint mediante COM (solo funciona en Windows)
-        powerpoint = win32com.client.DispatchEx("PowerPoint.Application")
 
-        # Abre la presentación sin mostrar ventana
-        presentation = powerpoint.Presentations.Open(os.path.abspath(ruta_pptx), WithWindow=False)
+        # Inicializar COM en el hilo actual
+        pythoncom.CoInitialize()
+        com_inicializado = True
 
-        # Guarda como PDF (formato 32)
-        presentation.SaveAs(os.path.abspath(ruta_pdf), 32)
+        print("Iniciando PowerPoint mediante COM...")
 
-        # Cierra la presentación
-        presentation.Close()
+        # Abrir PowerPoint
+        powerpoint = win32com.client.DispatchEx(
+            "PowerPoint.Application"
+        )
+
+        print("PowerPoint iniciado correctamente.")
+
+        # Minimizo la ventana de PowerPoint mientras se genera el PDF.
+        try:
+            powerpoint.WindowState = 2
+        except Exception:
+            pass
+
+        # Abrir la presentación usando argumentos posicionales
+        presentation = powerpoint.Presentations.Open(
+            os.path.abspath(ruta_pptx),
+            False,
+            False,
+            False
+        )
+
+        print("Presentación abierta correctamente.")
+
+        # Exportar a PDF
+        presentation.ExportAsFixedFormat(
+            os.path.abspath(ruta_pdf),
+            2,
+            PrintRange=None
+        )
+
+        print("PDF exportado correctamente.")
 
     except Exception as e:
-        # Manejo de errores en caso de fallo
-        print("⚠ No se pudo exportar a PDF.")
-        print("Posibles causas:")
-        print("- PowerPoint no está instalado")
-        print("- Error en COM de Windows")
-        print("- Archivo PPT abierto")
-        print("Detalle:", e)
+
+        raise InformeError(
+            "No se pudo exportar el informe a PDF. "
+            "Verifique que PowerPoint esté instalado y que el archivo "
+            "de presentación no esté abierto o bloqueado. "
+            f"Detalle: {e}"
+        ) from e
 
     finally:
-        # Cierra la aplicación de PowerPoint si fue abierta
-        if powerpoint:
-            powerpoint.Quit()
+
+        if presentation is not None:
+            try:
+                presentation.Close()
+            except Exception:
+                pass
+
+        if powerpoint is not None:
+            try:
+                powerpoint.Quit()
+            except Exception:
+                pass
+
+        # Liberar COM en el mismo hilo
+        if com_inicializado:
+            pythoncom.CoUninitialize()
 
 
 # GENERAR INFORME
@@ -1878,16 +1789,28 @@ def generar_informe(turno_manual=None):
 
     # Validación: verificar que exista la plantilla
     if not os.path.exists(ruta_plantilla):
-        print(f"❌ ERROR: No se encontró la plantilla en: {ruta_plantilla}")
-        return  # Detiene la ejecución si no existe
+        raise InformeError(
+            f"No se encontró la plantilla necesaria para el turno seleccionado: "
+            f"{os.path.basename(ruta_plantilla)}. "
+            "Verifique que el archivo exista junto al ejecutable."
+        )
 
     # 3. Abrir la presentación
     try:
         prs = Presentation(ruta_plantilla)
 
+    except PermissionError as e:
+        raise InformeError(
+            f"No se pudo acceder a {os.path.basename(ruta_plantilla)}. "
+            "Verifique que la plantilla no esté abierta o bloqueada."
+        ) from e
+
     except Exception as e:
-        print(f"❌ Error al abrir la presentación: {e}")
-        return
+        raise InformeError(
+            f"No se pudo abrir la plantilla "
+            f"{os.path.basename(ruta_plantilla)}. "
+            f"Puede estar dañada o bloqueada. Detalle: {e}"
+        ) from e
 
     # Actualizaciones de contenido
     actualizar_texto(prs, hora_inicio, hora_fin)
@@ -1895,7 +1818,8 @@ def generar_informe(turno_manual=None):
     actualizar_estado_general(prs)
 
     # Novedades ahora comienza en D28.
-    actualizar_diapositiva_26(prs)
+    # El mensaje de continuidad se genera según el turno del informe.
+    actualizar_diapositiva_26(prs, turno)
 
     # Obtiene nombres desde el portapapeles (WhatsApp)
     disponibles = obtener_disponibles_portapapeles()
@@ -1937,10 +1861,31 @@ def generar_informe(turno_manual=None):
     try:
         prs.save(ruta_pptx)
         print("Guardando PPT:", ruta_pptx)
-    except PermissionError:
-        print(f"❌ ERROR: No se pudo guardar el PPT. ¿Está abierto el archivo {nombre_archivo}.pptx?")
-        return
 
+    except PermissionError as e:
+        raise InformeError(
+            f"No se pudo guardar el archivo {nombre_archivo}.pptx "
+            "porque está abierto o bloqueado. Ciérrelo e intente nuevamente."
+        ) from e
+
+    except Exception as e:
+        raise InformeError(
+            f"Ocurrió un error al guardar la presentación PowerPoint. "
+            f"Detalle: {e}"
+        ) from e
+
+
+    # Eliminar un PDF anterior para validar la nueva exportación
+    if os.path.exists(ruta_pdf):
+
+        try:
+            os.remove(ruta_pdf)
+
+        except PermissionError as e:
+            raise InformeError(
+                "No se pudo reemplazar el PDF anterior porque está abierto. "
+                "Cierre el documento e intente nuevamente."
+            ) from e
 
    # EXPORTAR A PDF
     exportar_pdf(ruta_pptx, ruta_pdf)
@@ -1953,18 +1898,14 @@ def generar_informe(turno_manual=None):
     
     # VALIDAR CREACIÓN DEL PDF
     if not os.path.exists(ruta_pdf):
-        print("\n⚠ No se generó el PDF")
-        print("Revisa PowerPoint o posibles errores de exportación")
-        print("El archivo PPT sí fue generado correctamente:")
-        print("PPT:", ruta_pptx)
 
-        # Abre el PPT si falla el PDF
-        os.startfile(ruta_pptx)
-
-        # Elimina las imágenes temporales
         limpiar_imagenes_temporales(CARPETA_IMAGENES)
 
-        return
+        raise InformeError(
+            "El archivo PowerPoint se generó correctamente, pero no se pudo "
+            "crear el PDF. Verifique PowerPoint y vuelva a intentarlo. "
+            f"La presentación quedó guardada en: {ruta_pptx}"
+        )
 
     # MENSAJE FINAL
     print("\nInforme generado correctamente")

@@ -3,6 +3,7 @@ import sys
 import ctypes
 import os
 import tkinter as tk
+from tkinter import messagebox, ttk
 import atexit
 import threading
 import itertools
@@ -38,7 +39,7 @@ if last_error == 183:
     user32 = ctypes.windll.user32
 
     hwnd = user32.FindWindowW(
-        None, "Sistema de Reportes SOC"
+        None, "Sistema de Reportes NOC"
     )
 
     if hwnd:
@@ -76,10 +77,28 @@ from generar_informe import generar_informe
 
 ventana = tk.Tk()
 
-ventana.title("Sistema de Reportes SOC")
-ventana.geometry("480x560")
+ventana.title("Sistema de Reportes NOC")
+ventana.geometry("480x590")
 ventana.resizable(False, False)
 ventana.configure(bg=COLOR_FONDO)
+
+# ==========================================
+# ESTILO DE BARRA DE PROGRESO NOC
+# ==========================================
+
+estilo = ttk.Style()
+
+estilo.theme_use("clam")
+
+estilo.configure(
+    "NOC.Horizontal.TProgressbar",
+    troughcolor="#344B63",
+    background="#20C5A5",
+    bordercolor="#344B63",
+    lightcolor="#20C5A5",
+    darkcolor="#20C5A5",
+    thickness=9
+)
 
 # ==========================================
 # PERSONALIZAR BARRA DE WINDOWS
@@ -160,9 +179,9 @@ def personalizar_barra_windows():
 ventana.update_idletasks()
 
 x = (ventana.winfo_screenwidth() - 480) // 2
-y = (ventana.winfo_screenheight() - 560) // 2
+y = (ventana.winfo_screenheight() - 590) // 2
 
-ventana.geometry(f"480x560+{x}+{y}")
+ventana.geometry(f"480x590+{x}+{y}")
 
 # ==========================================
 # VARIABLES
@@ -218,6 +237,10 @@ def bloquear_interfaz():
         COLOR_NARANJA
     )
 
+    # Iniciar animación de progreso
+    barra_progreso.configure(mode="indeterminate")
+    barra_progreso.start(12)
+
 
 def habilitar_interfaz():
 
@@ -232,6 +255,11 @@ def habilitar_interfaz():
     for radio in radios:
         radio.config(state="normal")
 
+    # Detener la animación de progreso
+    barra_progreso.stop()
+    barra_progreso.configure(mode="determinate")
+
+
 
 def mostrar_resultado(exito, turno, error=None):
 
@@ -243,6 +271,9 @@ def mostrar_resultado(exito, turno, error=None):
     habilitar_interfaz()
 
     if exito:
+
+        # Mostrar barra completa
+        barra_progreso["value"] = 100
 
         boton.config(
             text="INFORME GENERADO ✓",
@@ -261,21 +292,31 @@ def mostrar_resultado(exito, turno, error=None):
 
     else:
 
+        # Reiniciar barra cuando ocurre un error
+        barra_progreso["value"] = 0
+
         boton.config(
             text="ERROR AL GENERAR",
             bg=COLOR_ROJO
         )
 
+        mensaje = error or "Ocurrió un error inesperado al generar el informe."
+
         actualizar_estado(
-            "✕ No se pudo generar el informe. Revise el registro.",
+            "✕ " + mensaje,
             COLOR_ROJO
+        )
+
+        messagebox.showerror(
+            "Error al generar el informe",
+            mensaje,
+            parent=ventana
         )
 
         ventana.after(
             3000,
             restaurar_boton
         )
-
 
 def restaurar_boton():
 
@@ -284,6 +325,7 @@ def restaurar_boton():
             text="GENERAR INFORME",
             bg=COLOR_NARANJA
         )
+        barra_progreso["value"] = 0
 
 
 # ==========================================
@@ -347,21 +389,29 @@ def ejecutar_informe():
                 )
             )
 
-        except Exception:
+        except Exception as e:
 
-            error = traceback.format_exc()
+            # Mensaje sencillo para mostrar al usuario
+            mensaje_error = str(e)
 
+            # Detalle técnico completo para el registro
+            detalle_error = traceback.format_exc()
+
+            # Guardar el error en el archivo de registro
             with open(
                 "error_informe.txt",
                 "w",
                 encoding="utf-8"
             ) as archivo:
-                archivo.write(error)
+
+                archivo.write(detalle_error)
 
             ventana.after(
                 0,
                 lambda: mostrar_resultado(
-                    False, turno_horario, error
+                    False,
+                    turno_horario,
+                    mensaje_error
                 )
             )
 
@@ -384,7 +434,7 @@ encabezado.pack(fill="x", pady=(25, 5))
 
 tk.Label(
     encabezado,
-    text="SISTEMA DE REPORTES SOC",
+    text="SISTEMA DE REPORTES NOC",
     font=("Segoe UI", 17, "bold"),
     bg=COLOR_FONDO,
     fg=COLOR_TEXTO
@@ -569,6 +619,23 @@ estado_label = tk.Label(
 )
 
 estado_label.pack(fill="x")
+
+# ==========================================
+# BARRA DE PROGRESO INTEGRADA
+# ==========================================
+
+barra_progreso = ttk.Progressbar(
+    estado_frame,
+    orient="horizontal",
+    mode="indeterminate",
+    style="NOC.Horizontal.TProgressbar"
+)
+
+barra_progreso.pack(
+    fill="x",
+    padx=15,
+    pady=(0, 12)
+)
 
 # ==========================================
 # PIE DE VENTANA
