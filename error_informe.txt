@@ -1,0 +1,17 @@
+Traceback (most recent call last):
+  File "c:\Users\LuisAlvaroRojasRinco\Desktop\Auto-Informe-version-2.1\generar_informe.py", line 1870, in generar_informe
+    os.remove(ruta_pdf)
+    ~~~~~~~~~^^^^^^^^^^
+PermissionError: [WinError 32] El proceso no tiene acceso al archivo porque está siendo utilizado por otro proceso: 'c:\\Users\\LuisAlvaroRojasRinco\\Desktop\\Auto-Informe-version-2.1\\salida\\diciembre-pdf\\Reporte Seguimiento Operación NUSE 123 3 de diciembre 02_PM.pdf'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "c:\Users\LuisAlvaroRojasRinco\Desktop\Auto-Informe-version-2.1\interfaz.py", line 383, in trabajo
+    generar_informe(turno)
+    ~~~~~~~~~~~~~~~^^^^^^^
+  File "c:\Users\LuisAlvaroRojasRinco\Desktop\Auto-Informe-version-2.1\generar_informe.py", line 1873, in generar_informe
+    raise InformeError(
+    ...<2 lines>...
+    ) from e
+generar_informe.InformeError: No se pudo reemplazar el PDF anterior porque está abierto. Cierre el documento e intente nuevamente.

@@ -12,7 +12,7 @@ import pythoncom
 # Librerías externas
 import pyperclip  # Para leer texto copiado (portapapeles, ej: WhatsApp)
 import win32com.client  # Para controlar PowerPoint desde Python (exportar PDF)
-from PIL import Image, ImageEnhance, ImageOps  # Para procesar y mejorar imágenes
+from PIL import Image, ImageEnhance, ImageOps, ImageFilter  # Para procesar y mejorar imágenes
 from openpyxl import load_workbook, Workbook  # Para leer y crear archivos Excel
 
 # Librerías de PowerPoint
@@ -39,13 +39,6 @@ else:
 
 # Rutas principales de archivos
 RUTA_EXCEL = os.path.join(BASE_DIR, "incidentes_mes.xlsx")
-print("\n===== DIAGNÓSTICO RUTA EXCEL =====")
-print("¿Ejecutable?:", getattr(sys, "frozen", False))
-print("Ruta del ejecutable:", sys.executable)
-print("BASE_DIR:", BASE_DIR)
-print("RUTA_EXCEL:", RUTA_EXCEL)
-print("¿Existe el Excel?:", os.path.exists(RUTA_EXCEL))
-print("=================================\n")
 RUTA_PLANTILLA_8AM = os.path.join(BASE_DIR,"plantilla-8am.pptx")
 RUTA_PLANTILLA_2PM = os.path.join(BASE_DIR,"plantilla-2pm.pptx")
 RUTA_PLANTILLA_8PM = os.path.join(BASE_DIR,"plantilla-8pm.pptx")
@@ -281,6 +274,49 @@ def actualizar_texto(prs, hora_inicio, hora_fin):
             p2.font.size = Pt(24)
             p2.font.color.rgb = RGBColor(255,255,255)
             p2.alignment = PP_ALIGN.CENTER
+
+
+
+
+# ACTUALIZAR SUBTÍTULO DIAPOSITIVA 8
+
+def actualizar_subtitulo_diapositiva_8(prs):
+
+    # Obtengo la diapositiva 8
+    slide = prs.slides[7]
+
+    # Obtengo el mes y año actuales
+    ahora = datetime.now()
+    mes = MESES[ahora.month].capitalize()
+    anno = ahora.year
+
+    # Construyo el subtítulo completo en una sola línea
+    subtitulo = f"PremierOne CAD · Bogotá Colombia · {mes} {anno}"
+
+    # Busco el cuadro de texto por su nombre
+    for shape in slide.shapes:
+
+        if shape.name == "T-PremierOneCAD" and shape.has_text_frame:
+
+            tf = shape.text_frame
+            tf.clear()
+
+            # Escribo todo el texto en un solo párrafo
+            p = tf.paragraphs[0]
+            run = p.add_run()
+            run.text = subtitulo
+
+            # Aplico el formato original
+            run.font.name = "Calibri"
+            run.font.size = Pt(16)
+            run.font.color.rgb = RGBColor(27, 95, 167)
+
+            print(f"Subtítulo actualizado: {subtitulo}")
+
+            return
+
+    print("No se encontró el cuadro T-PremierOneCAD en la diapositiva 8.")
+
 
 # ACTUALIZAR TEXTO DIAPOSITIVA 16 (solo 8AM)
 
@@ -1100,25 +1136,7 @@ def actualizar_diapositiva_26(prs, turno):
 
     # Novedades ahora está después de las dos páginas nuevas.
     slide_index = INDICE_NOVEDADES + DIAPOSITIVAS_CONTINUIDAD
-    print("\n===== DIAGNÓSTICO NOVEDADES =====")
-
-    print("Total de diapositivas:", len(prs.slides))
-    print("Índice buscado:", slide_index)
-    print("Diapositiva encontrada:", slide_index + 1)
-
-    if len(prs.slides) > slide_index:
-
-        for shp in prs.slides[slide_index].shapes:
-
-            print(
-                "Shape:",
-                shp.name,
-                "| Tiene texto:",
-                shp.has_text_frame
-            )
-
-    print("=================================\n")
-
+    
     # Validación: verifica que exista la diapositiva.
     if len(prs.slides) <= slide_index:
         print("❌ La plantilla no tiene suficientes diapositivas.")
@@ -1376,10 +1394,6 @@ def obtener_disponibles_portapapeles():
         if ag and jefe:
             disponibles[ag] = jefe
 
-    print("\n===== DISPONIBLES =====")
-    for a, n in disponibles.items():
-        print(a, "->", n)
-
     return disponibles
 
 
@@ -1441,6 +1455,22 @@ def ajustar_imagen_con_margen(ruta, marco, color_fondo=(255, 255, 255)):
                 (ancho_px, alto_px),
                 method=Image.Resampling.LANCZOS
             )
+
+            # Mejoro ligeramente el contraste para destacar los detalles.
+            img = ImageEnhance.Contrast(img).enhance(1.03)
+
+            # Aplico una máscara de enfoque para definir textos,
+            # bordes, indicadores y elementos pequeños.
+            img = img.filter(
+                ImageFilter.UnsharpMask(
+                    radius=1.2,
+                    percent=120,
+                    threshold=3
+                )
+            )
+
+            # Refuerzo moderadamente la nitidez general.
+            img = ImageEnhance.Sharpness(img).enhance(1.15)
 
             # Creo un fondo transparente del tamaño exacto del marco.
             fondo = Image.new(
@@ -1722,10 +1752,11 @@ def exportar_pdf(ruta_pptx, ruta_pdf):
 
         print("Presentación abierta correctamente.")
 
-        # Exportar a PDF
+        # Exporto la presentación a PDF con intención de impresión.
         presentation.ExportAsFixedFormat(
-            os.path.abspath(ruta_pdf),
-            2,
+            Path=os.path.abspath(ruta_pdf),
+            FixedFormatType=2,
+            Intent=2,
             PrintRange=None
         )
 
@@ -1814,6 +1845,7 @@ def generar_informe(turno_manual=None):
 
     # Actualizaciones de contenido
     actualizar_texto(prs, hora_inicio, hora_fin)
+    actualizar_subtitulo_diapositiva_8(prs)
     actualizar_diapositiva_7(prs)
     actualizar_estado_general(prs)
 
@@ -1920,13 +1952,6 @@ def generar_informe(turno_manual=None):
 
 # EJECUTAR SOLO EN CONSOLA
 if __name__ == "__main__":
-
-    # Indica que se ejecuta desde consola
-    print("Modo consola")
-
-    # Detecta turno actual
-    turno, h1, h2 = obtener_turno()
-
     # Ejecuta generación del informe
     generar_informe()
 
