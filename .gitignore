@@ -12,3 +12,7 @@ Informe Semanal Enviar a NOC.xlsx
 venv/
 build/
 incidentes_mes.xlsx
+ImagenesInforme/
+# Archivos temporales
+*_PRO.png
+*_opt.png

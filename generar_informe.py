@@ -77,7 +77,9 @@ HOJAS_EXCEL = {
         "Codigo",
         "Agencia",
         "Tipo",
-        "Fecha"
+        "Fecha",
+        "Caso", 
+        "Plataforma"
     ],
 
     "Novedades": [
@@ -389,43 +391,50 @@ def actualizar_estadisticas_8am(prs):
 
             aplicar_formato(run)
 
+# NORMALIZAR PLATAFORMA
+def normalizar_plataforma(valor):
+
+    plataforma = str(valor or "").strip().lower()
+    plataforma = plataforma.replace(" ", "").replace("-", "")
+
+    if plataforma == "activeeye":
+        return "ActiveEye"
+
+    if plataforma == "sonicwall":
+        return "SonicWall"
+
+    # Si está vacío o no corresponde a una plataforma válida
+    return ""
 
 # LEER INCIDENTES DESDE EXCEL
 
-# Esta función lee los incidentes desde el archivo Excel
 def leer_incidentes():
 
-    # Si el archivo no existe, retorno lista vacía
     if not os.path.exists(RUTA_EXCEL):
         return []
 
     try:
-        # Intento abrir el archivo Excel
         wb = load_workbook(RUTA_EXCEL, data_only=True)
 
-    # Si está abierto en Excel, lanza este error
     except PermissionError as e:
         raise InformeError(
             "No se pudo leer incidentes_mes.xlsx porque está abierto "
             "o bloqueado. Ciérrelo e intente nuevamente."
         ) from e
 
-    # Cualquier otro error
     except Exception as e:
         raise InformeError(
             f"No se pudo leer el archivo incidentes_mes.xlsx. Detalle: {e}"
         ) from e
-    
-    # A partir de aquí garantizo que el libro se cierre
+
     try:
-        # Si la hoja "Incidentes" no existe, retorno vacío
+
         if "Incidentes" not in wb.sheetnames:
             return []
 
         ws = wb["Incidentes"]
         incidentes = []
 
-        # Recorro todas las filas desde la 2 (saltando encabezado)
         for row in ws.iter_rows(min_row=2, values_only=True):
 
             if not row or len(row) < 4:
@@ -435,20 +444,43 @@ def leer_incidentes():
             agencia = row[1]
             tipo = row[2]
             fecha = row[3]
+            caso = row[4] if len(row) > 4 else None
+            plataforma = row[5] if len(row) > 5 else None
 
-            if codigo and agencia and tipo:
-                incidentes.append({
-                    "fecha": fecha,
-                    "codigo": str(codigo).strip(),
-                    "agencia": str(agencia).strip().upper(),
-                    "tipo": str(tipo).strip().lower()
-                })
+            if not codigo or not agencia or not tipo:
+                continue
+
+            # Normalizar y validar plataforma
+            plataforma = normalizar_plataforma(plataforma)
+
+            if plataforma not in ("SonicWall", "ActiveEye"):
+                continue
+
+            incidentes.append({
+                "fecha": fecha,
+                "codigo": str(codigo).strip(),
+                "agencia": str(agencia).strip().upper(),
+                "tipo": str(tipo).strip().lower(),
+                "caso": str(caso).strip() if caso is not None else "",
+                "plataforma": plataforma
+            })
 
         return incidentes
 
     finally:
         wb.close()
 
+# FORMATEAR FECHA DE INCIDENTE
+
+def formatear_fecha_incidente(fecha):
+
+    if isinstance(fecha, datetime):
+        return fecha.strftime("%d/%m/%Y")
+
+    if hasattr(fecha, "strftime"):
+        return fecha.strftime("%d/%m/%Y")
+
+    return str(fecha or "Sin fecha")
 
 # CREAR EXCEL DE INCIDENTES SI NO EXISTE
 
@@ -630,6 +662,20 @@ def leer_novedades(turno):
         # Cerrar el Excel solamente si se abrió correctamente
         if wb is not None:
             wb.close()
+def convertir_numero(valor, defecto=0):
+    try:
+        if valor is None or str(valor).strip() == "":
+            return defecto
+
+        numero = float(valor)
+
+        if numero.is_integer():
+            return int(numero)
+
+        return numero
+
+    except (ValueError, TypeError):
+        return defecto
 
 # LEER ESTADO GENERAL DESDE EXCEL
 def leer_estado_general():
@@ -666,6 +712,19 @@ def leer_estado_general():
         ]
 
         datos = dict(zip(encabezados, valores))
+        # Convertir los campos numéricos para evitar errores de cálculo
+        campos_numericos = [
+            "TotalAlertas",
+            "PorcentajeAutomaticas",
+            "InvestigacionesManuales",
+            "Critico",
+            "Alto",
+            "Medio",
+            "Bajo"
+        ]
+
+        for campo in campos_numericos:
+            datos[campo] = convertir_numero(datos.get(campo))
 
         # Valores por defecto
         datos["TotalAlertas"] = datos.get("TotalAlertas") or 0
@@ -767,36 +826,32 @@ def amenaza_mas_recurrente(incidentes):
 # DETECTAR AGENCIAS AFECTADAS
 
 # Esta función identifica qué agencias están involucradas en los incidentes
+
 def detectar_agencias(incidentes):
 
-    # Mapeo para nombres formateados
     mapa = {
         "SUR": "SUR",
         "CRU": "CRUE",
+        "CRUE": "CRUE",
         "CAD": "CAD",
         "ADM": "ADM",
-        
-        
-        "MOV":"MOVILIDAD",
-        "BOM":"BOMBEROS",
-        "MEBOG":"MEBOG",
-        "IDIGER":"IDIGER",
-        
+        "MOV": "MOVILIDAD",
+        "MOVILIDAD": "MOVILIDAD",
+        "BOM": "BOMBEROS",
+        "BOMBEROS": "BOMBEROS",
+        "MEBOG": "MEBOG",
+        "IDIGER": "IDIGER",
     }
 
-    agencias = set()  # uso set para evitar duplicados
+    agencias = set()
 
-    # Recorro incidentes
     for inc in incidentes:
+        codigo = str(inc.get("agencia", "")).strip().upper()
 
-        codigo = inc["agencia"]
-
-        # Solo agrego si está en el mapa
         if codigo in mapa:
             agencias.add(mapa[codigo])
 
-    # Retorno lista ordenada
-    return sorted(list(agencias))
+    return sorted(agencias)
 
 
 # FORMATEAR LISTA AGENCIAS
@@ -821,124 +876,352 @@ def formatear_agencias(lista):
 
 
 # GENERAR TEXTO INCIDENTES D7
-
 # Esta función construye todo el párrafo de la diapositiva 7
 def generar_texto_incidentes():
-    
-    # Leo los incidentes desde el Excel
+
+    # Leer todos los registros
     incidentes = leer_incidentes()
 
-    # Obtengo estadísticas
-    malware, ransomware, otros = contar_tipos_incidente(incidentes)
-    codigo_top, cantidad_top = amenaza_mas_recurrente(incidentes)
+    # Filtrar exclusivamente SonicWall
+    incidentes = [
+        inc for inc in incidentes
+        if inc["plataforma"] == "SonicWall"
+    ]
 
-    tipos = []
-
-    # Armo lista de tipos encontrados
-    if malware > 0:
-        tipos.append(f"{malware} eventos tipo malware")
-
-    if ransomware > 0:
-        tipos.append(f"{ransomware} eventos tipo ransomware")
-
-    if otros > 0:
-        tipos.append(f"{otros} eventos de otro tipo")
-
-    # Uno los tipos en un texto
-    tipos_txt = " y ".join(tipos)
-
-    frase_top = ""
-
-    # Si hay un evento recurrente significativo lo agrego
-    if cantidad_top > 1:
-
-        frase_top = (
-            f" Adicionalmente, se identifica que el evento más recurrente fue "
-            f"{codigo_top} con {cantidad_top} registros durante el período analizado."
-        )
-
-    # Fecha actual
     hoy = datetime.now()
     mes = MESES[hoy.month]
     anno = hoy.year
 
-    # Si no hay incidentes, retorno texto por defecto
+    fecha_inicio = f"1 de {mes} de {anno}"
+    fecha_fin = f"{hoy.day} de {mes} de {anno}"
+
+    # PERÍODO ANALIZADO
+    periodo = (
+        f"El registro del top de amenazas corresponde al período "
+        f"comprendido entre el {fecha_inicio} y el {fecha_fin}."
+    )
+
+    # RESUMEN SIN INCIDENTES
+    resumen_sin_incidentes = (
+        "Durante el período indicado, no se han identificado "
+        "incidentes de seguridad asociados a software malicioso "
+        "en las plataformas monitoreadas."
+    )
+
+    # RECOMENDACIONES SIN INCIDENTES
+    recomendaciones = (
+        "Es importante reforzar los controles de seguridad "
+        "asociados al software malicioso, tales como el monitoreo "
+        "periódico de eventos de seguridad, la actualización "
+        "continua de las herramientas antivirus, el respaldo de "
+        "las soluciones de seguridad y los programas de "
+        "concientización dirigidos a los usuarios sobre phishing, "
+        "descargas no autorizadas y buenas prácticas de seguridad "
+        "de la información."
+    )
+
+    # RECOMENDACIONES PARA EL ESCENARIO CON INCIDENTES
+    recomendaciones_incidentes = (
+        "Reforzar los controles de seguridad asociados al software "
+        "malicioso mediante el monitoreo periódico de eventos de "
+        "seguridad, la actualización continua de herramientas "
+        "antivirus, el respaldo de las soluciones de seguridad "
+        "y los programas de concientización a los usuarios sobre "
+        "phishing, descargas no autorizadas y buenas prácticas "
+        "de seguridad de la información. "
+        "Estas medidas permitirán reducir el riesgo de incidentes, "
+        "fortalecer la resiliencia operativa y garantizar el "
+        "cumplimiento de los lineamientos de seguridad de la operación."
+    )
+
+    # CIERRE PARA EL ESCENARIO SIN INCIDENTES
+    cierre = (
+        "La aplicación de estas medidas permitirá reducir el "
+        "riesgo de incidentes, mantener la resiliencia operativa "
+        "y garantizar el cumplimiento de los lineamientos "
+        "de la operación."
+    )
+
+    # SI NO EXISTEN INCIDENTES
     if not incidentes:
 
-        return (
-        f"El registro del top de amenazas corresponde al período comprendido "
-        f"entre el 1 de {mes} de {anno} y la fecha registrada en el pantallazo.\n\n"
+        return {
+            "periodo": periodo,
+            "total": 0,
+            "agencias": "",
+            "resumen": resumen_sin_incidentes,
+            "detalles": [],
+            "recomendaciones": recomendaciones,
+            "cierre": cierre
+        }
 
-        f"En el período indicado no se han identificado incidentes de seguridad "
-        f"asociados a software malicioso en las plataformas monitoreadas.\n\n"
-
-        f"Es importante reforzar los controles de seguridad asociados al software malicioso, "
-        f"tales como: monitoreo periódico de eventos de seguridad, actualización continua "
-        f"de herramientas antivirus, respaldo de las soluciones de seguridad y programas "
-        f"de concientización a los usuarios sobre phishing, descargas no autorizadas y "
-        f"buenas prácticas de seguridad de la información.\n\n"
-
-        f"La consolidación de estas medidas permitirá reducir el riesgo de incidentes, "
-        f"mantener la resiliencia operativa y garantizar el cumplimiento de los "
-        f"lineamientos de la operación."
-        f"{frase_top}"
-        )
-
-    # Total de incidentes
+    # CONTAR INCIDENTES
     total = len(incidentes)
 
-    # Detecto agencias involucradas
+    malware, ransomware, otros = contar_tipos_incidente(incidentes)
+
+    # DETECTAR AGENCIAS
     agencias = detectar_agencias(incidentes)
     agencias_txt = formatear_agencias(agencias)
 
-    codigos = []
+    # RESUMIR TIPOS DE INCIDENTES
+    tipos = []
 
-    # Armo lista de códigos con tipo
-    for inc in incidentes:
-        codigo = inc["codigo"]
-        tipo = inc["tipo"].capitalize()
-        fecha = inc["fecha"]
+    if malware:
+        tipos.append(
+            f"{malware} evento{'s' if malware != 1 else ''} de malware"
+        )
 
-        # Si Excel devuelve un objeto datetime
-        if isinstance(fecha, datetime):
-            fecha = fecha.strftime("%d/%m/%Y")
-        else:
-            fecha = str(fecha)
+    if ransomware:
+        tipos.append(
+            f"{ransomware} evento{'s' if ransomware != 1 else ''} de ransomware"
+        )
 
-        codigos.append(f"({codigo} {tipo} ({fecha}))")
+    if otros:
+        tipos.append(
+            f"{otros} evento{'s' if otros != 1 else ''} de otro tipo"
+        )
 
-    # Formateo la lista de códigos
-    if len(codigos) == 1:
-        lista = codigos[0]
-    else:
-        lista = ", ".join(codigos[:-1]) + " y " + codigos[-1]
+    tipos_txt = ", ".join(tipos)
 
-    # Texto final completo
-    texto = (
-        f"El registro del top de amenazas corresponde al período comprendido "
-        f"entre el 1 de {mes} de {anno} y la fecha registrada en el pantallazo. "
-        f"En el período indicado se han identificado {total} incidentes de seguridad "
-        f"en las agencias {agencias_txt}, correspondientes a {tipos_txt}, "
-        f"específicamente: {lista}. "
-        f"Es importante reforzar los controles de seguridad asociados al software malicioso, "
-        f"tales como: monitoreo periódico de eventos de seguridad, actualización continua "
-        f"de herramientas antivirus, respaldo de las soluciones de seguridad y programas "
-        f"de concientización a los usuarios sobre phishing, descargas no autorizadas y "
-        f"buenas prácticas de seguridad de la información. La consolidación de estas "
-        f"medidas permitirá reducir el riesgo de incidentes, mantener la resiliencia "
-        f"operativa y garantizar el cumplimiento de los lineamientos de la operación."
-        f"{frase_top}"
+    agencias_texto = (
+        f"en las agencias {agencias_txt}"
+        if len(agencias) > 1
+        else f"en la agencia {agencias_txt}"
+        if len(agencias) == 1
+        else "en las agencias monitoreadas"
     )
 
-    return texto
+    resumen = (
+        f"Se identificaron {total} "
+        f"incidente{'s' if total != 1 else ''} de seguridad "
+        f"{agencias_texto}, correspondientes a {tipos_txt}."
+    )
 
-# Generar el texto de estado General.
+    # DETALLE DE INCIDENTES
+    detalles = []
 
-def generar_texto_estado_general(datos):
+    for inc in incidentes:
+
+        detalles.append({
+            "codigo": inc["codigo"],
+            "agencia": inc["agencia"],
+            "tipo": inc["tipo"].upper(),
+            "fecha": formatear_fecha_incidente(inc["fecha"]),
+            "caso": inc["caso"]
+        })
+
+    return {
+        "periodo": periodo,
+        "total": total,
+        "agencias": agencias_txt,
+        "resumen": resumen,
+        "detalles": detalles,
+        "recomendaciones": recomendaciones_incidentes
+    }
+
+
+# ==========================================
+# ACTUALIZAR DIAPOSITIVA 7
+# FORMATO VISUAL CORPORATIVO
+# ==========================================
+
+def actualizar_diapositiva_7(prs):
+
+    slide = obtener_slide_por_shape(prs, "txt-D7")
+
+    if slide is None:
+        print("❌ No se encontró la diapositiva de Incidentes.")
+        return
+
+    datos = generar_texto_incidentes()
+
+    # COLORES CORPORATIVOS
+    AZUL = RGBColor(27, 95, 167)
+    GRIS = RGBColor(126, 126, 126)
+    GRIS_OSCURO = RGBColor(75, 75, 75)
+    NARANJA = RGBColor(230, 126, 34)
+
+    # TAMAÑO DINÁMICO
+    cantidad = datos["total"]
+
+    if cantidad <= 2:
+        tamano = 13
+    elif cantidad <= 5:
+        tamano = 12
+    elif cantidad <= 10:
+        tamano = 11
+    else:
+        tamano = 10
+
+    # BUSCAR CUADRO DE TEXTO
+    for shape in slide.shapes:
+
+        if shape.name != "txt-D7" or not shape.has_text_frame:
+            continue
+
+        tf = shape.text_frame
+        tf.clear()
+
+        tf.word_wrap = True
+        tf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
+        tf.vertical_anchor = MSO_ANCHOR.TOP
+
+        # MÁRGENES INTERNOS
+        tf.margin_left = Inches(0.08)
+        tf.margin_right = Inches(0.08)
+        tf.margin_top = Inches(0.06)
+        tf.margin_bottom = Inches(0.06)
+
+        # CONTROL DEL PRIMER PÁRRAFO
+        primer_parrafo = True
+
+        def nuevo_parrafo():
+
+            nonlocal primer_parrafo
+
+            if primer_parrafo:
+                primer_parrafo = False
+                return tf.paragraphs[0]
+
+            return tf.add_paragraph()
+
+        # AGREGAR TÍTULOS
+        def agregar_titulo(texto):
+
+            p = nuevo_parrafo()
+
+            p.alignment = PP_ALIGN.LEFT
+            p.space_before = Pt(7)
+            p.space_after = Pt(3)
+
+            run = p.add_run()
+            run.text = texto.upper()
+
+            run.font.name = "Calibri"
+            run.font.size = Pt(11)
+            run.font.bold = True
+            run.font.color.rgb = AZUL
+
+        # AGREGAR TEXTO
+        def agregar_texto(texto, negrita=False, color=GRIS):
+
+            p = nuevo_parrafo()
+
+            p.alignment = PP_ALIGN.JUSTIFY
+            p.space_before = Pt(0)
+            p.space_after = Pt(5)
+            p.line_spacing = 1.05
+
+            run = p.add_run()
+            run.text = texto
+
+            run.font.name = "Calibri"
+            run.font.size = Pt(tamano)
+            run.font.bold = negrita
+            run.font.color.rgb = color
+
+        # ==================================
+        # ESCENARIO 1: SIN INCIDENTES
+        # TEXTO CONTINUO SIN SUBTÍTULOS
+        # ==================================
+
+        if cantidad == 0:
+
+            agregar_texto(datos["periodo"])
+            agregar_texto(datos["resumen"])
+            agregar_texto(datos["recomendaciones"])
+            agregar_texto(datos["cierre"])
+
+        # ==================================
+        # ESCENARIO 2: CON INCIDENTES
+        # CONSERVAR SUBTÍTULOS Y DETALLES
+        # ==================================
+
+        else:
+
+            # 1. PERÍODO ANALIZADO
+            agregar_titulo("Período analizado")
+            agregar_texto(datos["periodo"])
+
+            # 2. RESUMEN DE INCIDENTES
+            agregar_titulo("Resumen de incidentes")
+            agregar_texto(datos["resumen"])
+
+            # 3. DETALLE DE INCIDENTES
+            if datos["detalles"]:
+
+                for incidente in datos["detalles"]:
+
+                    p = nuevo_parrafo()
+
+                    p.alignment = PP_ALIGN.LEFT
+                    p.space_before = Pt(1)
+                    p.space_after = Pt(3)
+
+                    # Código
+                    run = p.add_run()
+                    run.text = f"• {incidente['codigo']}"
+
+                    run.font.name = "Calibri"
+                    run.font.size = Pt(tamano)
+                    run.font.bold = True
+                    run.font.color.rgb = GRIS_OSCURO
+
+                    # Agencia
+                    run = p.add_run()
+                    run.text = f"  |  {incidente['agencia']}"
+
+                    run.font.name = "Calibri"
+                    run.font.size = Pt(tamano)
+                    run.font.color.rgb = GRIS
+
+                    # Tipo
+                    run = p.add_run()
+                    run.text = f"  |  {incidente['tipo']}"
+
+                    run.font.name = "Calibri"
+                    run.font.size = Pt(tamano)
+                    run.font.bold = True
+                    run.font.color.rgb = NARANJA
+
+                    # Fecha
+                    run = p.add_run()
+                    run.text = f"  |  {incidente['fecha']}"
+
+                    run.font.name = "Calibri"
+                    run.font.size = Pt(tamano)
+                    run.font.color.rgb = GRIS
+
+                    # Caso
+                    if incidente["caso"]:
+
+                        run = p.add_run()
+                        run.text = f"  |  {incidente['caso']}"
+
+                        run.font.name = "Calibri"
+                        run.font.size = Pt(tamano)
+                        run.font.color.rgb = GRIS
+
+            # 4. RECOMENDACIONES
+            agregar_titulo("Recomendaciones de seguridad")
+            agregar_texto(datos["recomendaciones"])
+
+        print("✅ Diapositiva 7 actualizada correctamente.")
+        return
+
+    print("❌ No se encontró el cuadro de texto txt-D7.")
+
+
+# GENERAR TEXTO DE ESTADO GENERAL
+
+def generar_texto_estado_general(datos, incidentes_activeeye=None):
 
     hoy = datetime.now()
     mes = MESES[hoy.month]
     anno = hoy.year
+
+    incidentes_activeeye = incidentes_activeeye or []
 
     total_criticidad = (
         datos.get("Bajo", 0)
@@ -947,46 +1230,110 @@ def generar_texto_estado_general(datos):
         + datos.get("Critico", 0)
     )
 
+    # RESUMEN DE AMENAZAS Y ALERTAS ACTIVAS
     if total_criticidad == 0:
 
         segundo_parrafo = (
-            "No se identificaron amenazas creíbles ni casos de seguridad "
-            "(P1-P4) en el marco de tiempo evaluado y no existen alertas "
-            "activas en ningún nivel de criticidad."
+            "No se identificaron amenazas creíbles en las alertas "
+            "evaluadas y no existen alertas activas en ningún nivel "
+            "de criticidad."
         )
 
     else:
 
-        segundo_parrafo = (
-            f"Durante el período evaluado se identificaron amenazas de "
-            f"{datos.get('Amenaza','Malware')} creíbles en la estación "
-            f"{datos.get('Estacion','N/D')} (P1-P4). Asimismo, se mantienen "
-            "alertas activas con la siguiente clasificación de criticidad."
+        amenaza = str(datos.get("Amenaza") or "").strip()
+        estacion = str(datos.get("Estacion") or "").strip()
+
+        if amenaza and estacion:
+            segundo_parrafo = (
+                f"Durante el período evaluado se identificaron amenazas "
+                f"creíbles de {amenaza} en la estación {estacion} (P1-P4), "
+                "con alertas activas distribuidas según los siguientes "
+                "niveles de criticidad."
+            )
+        else:
+            segundo_parrafo = (
+                "Durante el período evaluado se identificaron alertas activas, "
+                "distribuidas según los siguientes niveles de criticidad."
+            )
+
+    # RESUMEN GENERAL
+    texto = [
+
+        f"Durante {mes} de {anno}, con el monitoreo NOC activo, "
+        f"se generaron {datos.get('TotalAlertas', 0)} alertas de seguridad, "
+        f"de las cuales el {datos.get('PorcentajeAutomaticas', 0)}% fueron "
+        f"resueltas de forma automatizada y "
+        f"{datos.get('InvestigacionesManuales', 0)} requirieron "
+        "investigación manual del equipo NOC.",
+
+        segundo_parrafo
+    ]
+
+    # INCIDENTES REGISTRADOS EN ACTIVEEYE
+    if incidentes_activeeye:
+
+        malware, ransomware, otros = contar_tipos_incidente(
+            incidentes_activeeye
         )
 
-    return [
+        tipos = []
 
-        f"Durante {mes} de {anno}, con el monitoreo SOC activo, "
-        f"se generaron {datos.get('TotalAlertas',0)} alertas de seguridad, "
-        f"de las cuales el {datos.get('PorcentajeAutomaticas',0)}% fueron "
-        f"resueltas de forma automatizada y "
-        f"{datos.get('InvestigacionesManuales',0)} requirieron investigación manual del equipo SOC.",
+        if malware:
+            tipos.append(f"{malware} de malware")
 
-        segundo_parrafo,
+        if ransomware:
+            tipos.append(f"{ransomware} de ransomware")
 
-        f"Bajo: ({datos.get('Bajo',0)})",
-        f"Medio: ({datos.get('Medio',0)})",
-        f"Alto: ({datos.get('Alto',0)})",
-        f"Crítico: ({datos.get('Critico',0)})",
+        if otros:
+            tipos.append(f"{otros} de otro tipo")
 
+        tipos_txt = ", ".join(tipos)
+
+        texto.append(
+            f"Incidentes registrados: {len(incidentes_activeeye)} "
+            f"evento{'s' if len(incidentes_activeeye) != 1 else ''} "
+            f"({tipos_txt})."
+        )
+
+        # DETALLE DE INCIDENTES
+        for inc in incidentes_activeeye:
+
+            detalle = (
+                f"• {inc['codigo']} | {inc['agencia']} | "
+                f"{inc['tipo'].upper()} | "
+                f"{formatear_fecha_incidente(inc['fecha'])}"
+            )
+
+            if inc["caso"]:
+                detalle += f" | {inc['caso']}"
+
+            texto.append(detalle)
+
+    # CLASIFICACIÓN DE ALERTAS
+    texto.extend([
+
+        # NIVELES DE CRITICIDAD EN UNA SOLA LÍNEA
+        (
+            f"Bajo: ({datos.get('Bajo', 0)})     "
+            f"Medio: ({datos.get('Medio', 0)})     "
+            f"Alto: ({datos.get('Alto', 0)})     "
+            f"Crítico: ({datos.get('Critico', 0)})"
+        ),
+
+        # RECOMENDACIÓN
         datos.get("Recomendacion", ""),
 
-        "P1 – Low (Bajo)",
-        "P2 – Medium (Medio)",
-        "P3 – High (Alto)",
-        "P4 – Critical (Crítico)"
-    ]
+        # CLASIFICACIÓN P1-P4
+        "P1 – Low | P2 – Medium | "
+        "P3 – High | P4 – Critical"
+    ])
+
+    return texto
+
+
 # ACTUALIZAR DIAPOSITIVA 7-1
+
 def actualizar_estado_general(prs):
 
     slide = obtener_slide_por_shape(prs, "txt-D7-1")
@@ -995,17 +1342,31 @@ def actualizar_estado_general(prs):
         print("❌ No se encontró la diapositiva Estado General.")
         return
 
-    # Leer la información desde Excel
+    # LEER ESTADO GENERAL
     datos = leer_estado_general()
 
     if datos is None:
-        print("❌ No fue posible leer la hoja EstadoGeneral.")
-        return
+        raise InformeError(
+            "No fue posible leer la hoja EstadoGeneral. "
+            "Verifique que tenga información en el Excel."
+        )
 
-    # Generar el texto utilizando los datos leídos
-    texto = generar_texto_estado_general(datos)
+    # LEER INCIDENTES
+    incidentes = leer_incidentes()
 
-    # Determinar tamaño de letra según la cantidad de alertas
+    # FILTRAR EXCLUSIVAMENTE ACTIVEEYE
+    incidentes_activeeye = [
+        inc for inc in incidentes
+        if inc["plataforma"] == "ActiveEye"
+    ]
+
+    # GENERAR TEXTO
+    texto = generar_texto_estado_general(
+        datos,
+        incidentes_activeeye
+    )
+
+    # CALCULAR TAMAÑO DE LETRA
     total_criticidad = (
         datos.get("Bajo", 0)
         + datos.get("Medio", 0)
@@ -1015,7 +1376,18 @@ def actualizar_estado_general(prs):
 
     tamano = 13 if total_criticidad == 0 else 12
 
-    # Buscar el cuadro de texto
+    if len(incidentes_activeeye) > 2:
+        tamano -= 1
+
+    if len(incidentes_activeeye) > 5:
+        tamano -= 1
+
+    if len(incidentes_activeeye) > 10:
+        tamano -= 1
+
+    tamano = max(tamano, 9)
+
+    # BUSCAR CUADRO DE TEXTO
     for shape in slide.shapes:
 
         if shape.name == "txt-D7-1" and shape.has_text_frame:
@@ -1036,58 +1408,102 @@ def actualizar_estado_general(prs):
 
                 p.space_before = Pt(0)
 
-                # Un poco de separación entre párrafos
-                if (
-                    linea.startswith("P")
-                    or linea.startswith("Bajo")
-                    or linea.startswith("Medio")
-                    or linea.startswith("Alto")
-                    or linea.startswith("Crítico")
-                ):
-                    p.space_after = Pt(2)
+                # TÍTULO DE INCIDENTES
+                if linea.startswith("Incidentes registrados:"):
+
+                    p.space_after = Pt(3)
                     p.alignment = PP_ALIGN.LEFT
+
+                    run = p.add_run()
+                    run.text = linea
+
+                    run.font.name = "Calibri"
+                    run.font.size = Pt(tamano)
+                    run.font.bold = True
+                    run.font.color.rgb = RGBColor(27, 95, 167)
+
+                # DETALLE DE INCIDENTES: FORMATO TIPO SONICWALL
+                elif linea.startswith("•"):
+
+                    p.space_after = Pt(3)
+                    p.alignment = PP_ALIGN.LEFT
+
+                    # Separar los datos del incidente
+                    partes = linea.lstrip("• ").split(" | ")
+
+                    for indice, dato in enumerate(partes):
+
+                        run = p.add_run()
+
+                        if indice > 0:
+                            run.text = "  |  "
+
+                            aplicar_formato(run, size=tamano)
+
+                            run = p.add_run()
+
+                        run.text = dato
+
+                        aplicar_formato(run, size=tamano)
+
+                        # CÓDIGO: NEGRITA
+                        if indice == 0:
+                            run.font.bold = True
+
+                        # AGENCIA: GRIS
+                        elif indice == 1:
+                            run.font.color.rgb = RGBColor(150, 150, 150)
+
+                        # TIPO: NARANJA Y NEGRITA
+                        elif indice == 2:
+                            run.font.bold = True
+                            run.font.color.rgb = RGBColor(237, 125, 49)
+
+                        # FECHA Y CASO: GRIS
+                        elif indice in (3, 4):
+                            run.font.color.rgb = RGBColor(150, 150, 150)
+
+                        # PRIORIDAD: NEGRITA
+                        elif indice == 5:
+                            run.font.bold = True
+                            run.font.color.rgb = RGBColor(27, 95, 167)
+
+                # CLASIFICACIÓN DE ALERTAS
+                elif linea.startswith(("P1", "Bajo", "Medio", "Alto", "Crítico")):
+
+                    # Dejar espacio después de los niveles de criticidad
+                    if linea.startswith("Bajo:"):
+                        p.space_after = Pt(12)
+                    else:
+                        p.space_after = Pt(3)
+
+                    p.alignment = PP_ALIGN.LEFT
+
+                    run = p.add_run()
+                    run.text = linea
+
+                    aplicar_formato(run, size=tamano)
+
+                # PÁRRAFOS GENERALES
                 else:
+
                     p.space_after = Pt(6)
                     p.alignment = PP_ALIGN.JUSTIFY
 
-                run = p.add_run()
-                run.text = linea.replace("\n", "\v")
+                    run = p.add_run()
+                    run.text = linea.replace("\n", "\v")
 
-                aplicar_formato(run, size=tamano)
+                    aplicar_formato(run, size=tamano)
 
-            # Ya encontró el cuadro de texto
-            break
+            print("✅ Estado General actualizado correctamente.")
+            print(
+                "Incidentes ActiveEye:",
+                len(incidentes_activeeye)
+            )
 
-# ACTUALIZAR DIAPOSITIVA 7
-def actualizar_diapositiva_7(prs):
+            return
 
-    slide = obtener_slide_por_shape(prs, "txt-D7")
-
-    if slide is None:
-        print("❌ No se encontró la diapositiva de Incidentes.")
-        return
-    
-    texto = generar_texto_incidentes()  # Genera automáticamente el texto de incidentes
-
-    for shape in slide.shapes:  # Recorre todos los elementos de la diapositiva
-
-        # Busca el cuadro de texto específico llamado "txt-D7"
-        if shape.name == "txt-D7" and shape.has_text_frame:
-
-            tf = shape.text_frame
-            tf.clear()  # Borra contenido anterior
-
-            # CONFIGURACIÓN DEL CUADRO DE TEXTO
-            tf.word_wrap = True  # Permite salto automático de línea
-            tf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE  # Ajusta el texto al tamaño del cuadro
-
-            p = tf.paragraphs[0]
-            p.alignment = PP_ALIGN.JUSTIFY   # Texto justificado (alineado a ambos lados)
-
-            run = p.add_run()
-            run.text = texto  # Inserta el texto generado
-
-            aplicar_formato(run, size=14)   # Aplica formato corporativo con tamaño 14
+    print("❌ No se encontró el cuadro de texto txt-D7-1.")
 
 
 # ACTUALIZAR TITULO NOVEDADES
@@ -1155,7 +1571,7 @@ def actualizar_diapositiva_26(prs, turno):
     MAX_POR_SLIDE = 4
     BASE_TITULO = BASE_TITULO_NOVEDADES
 
-    # Divido las novedades en bloques de máximo 3.
+    # Divido las novedades en bloques de máximo 4.
     bloques = [
         novedades[i:i + MAX_POR_SLIDE]
         for i in range(0, len(novedades), MAX_POR_SLIDE)
@@ -1328,8 +1744,8 @@ def extraer_formato_corto(linea):
     linea = linea.strip()
 
     patrones = [
-        r"^(.+?)\s*-\s*(.+)$",
         r"^(.+?)\s*-->\s*:*\s*(.+)$",
+        r"^(.+?)\s*-\s*(.+)$",
         r"^(.+?)\s*:+\s*:*\s*(.+)$",
     ]
 
@@ -1364,18 +1780,14 @@ def obtener_disponibles_portapapeles():
         if not linea:
             continue
 
-        # -------------------------
         # UBICACIÓN
-        # -------------------------
         ag = extraer_agencia(linea)
 
         if ag:
             agencia = ag
             continue
 
-        # -------------------------
         # JEFE DE SALA
-        # -------------------------
         jefe = extraer_jefe(linea)
 
         if jefe:
@@ -1386,9 +1798,7 @@ def obtener_disponibles_portapapeles():
             agencia = None
             continue
 
-        # -------------------------
         # FORMATO CORTO
-        # -------------------------
         ag, jefe = extraer_formato_corto(linea)
 
         if ag and jefe:
@@ -1529,10 +1939,10 @@ def ajustar_imagen_con_margen(ruta, marco, color_fondo=(255, 255, 255)):
             marco.height
         )
     
-# PROCESAR IMAGENES (MEJORADO)
+
+# PROCESAR IMAGENES (OPT + PRO)
 def procesar_imagenes(prs, CARPETA_IMAGENES):
 
-    # Verifica que la carpeta exista
     if not os.path.exists(CARPETA_IMAGENES):
         print("⚠ Carpeta de imágenes no encontrada:", CARPETA_IMAGENES)
         return 0
@@ -1544,35 +1954,45 @@ def procesar_imagenes(prs, CARPETA_IMAGENES):
 
         nombre = archivo.lower()
 
-        # Ignora las imágenes temporales
-        if nombre.endswith("_pro.png"):
+        # Ignora imágenes temporales y versiones OPT
+        if nombre.endswith(("_pro.png", "_opt.png")):
             continue
 
-        # Filtra solo imágenes válidas
         if not nombre.endswith(extensiones):
             continue
 
-        # Procesa archivos que tengan "-d"
         if "-d" not in nombre:
             continue
 
-        ruta = os.path.join(CARPETA_IMAGENES, archivo)
+        ruta_original = os.path.join(CARPETA_IMAGENES, archivo)
 
-        # Elimina las extensiones repetidas si existen
+        # Busca primero la versión OPT
+        nombre_base = os.path.splitext(archivo)[0]
+        ruta_opt = os.path.join(
+            CARPETA_IMAGENES,
+            f"{nombre_base}_opt.png"
+        )
+
+        # Utiliza OPT si existe; de lo contrario, la original
+        if os.path.exists(ruta_opt):
+            ruta = ruta_opt
+            print("Procesando imagen optimizada:", os.path.basename(ruta))
+        else:
+            ruta = ruta_original
+            print("Procesando imagen original:", archivo)
+
+        # Extrae el código de la diapositiva
         nombre_sin_ext = archivo
 
         while nombre_sin_ext.lower().endswith(extensiones):
             nombre_sin_ext = os.path.splitext(nombre_sin_ext)[0]
 
-        # Extrae el código completo: D26, D27, D9-1, D17-2, etc.
         codigo = nombre_sin_ext.lower().split("-d", 1)[1].upper()
         codigo = f"D{codigo}"
 
         nombre_marco = f"imgMarco-{codigo}"
-
         marco_encontrado = False
 
-        # Busca el marco correspondiente en todas las diapositivas
         for slide in prs.slides:
 
             if marco_encontrado:
@@ -1580,22 +2000,23 @@ def procesar_imagenes(prs, CARPETA_IMAGENES):
 
             for shape in slide.shapes:
 
-                # Conserva la búsqueda flexible de la versión anterior
-                if shape.name.upper().startswith(nombre_marco.upper()):
+                if shape.name.upper() == nombre_marco.upper():
 
                     marco_encontrado = True
 
-                    # Elimina la imagen anterior si ya existe
+                    # Elimina la imagen anterior si existe
                     for s in list(slide.shapes):
                         if s.name == f"imgAuto-{codigo}":
                             slide.shapes._spTree.remove(s._element)
 
-                    # Ajusta la imagen
+                    # Genera la versión PRO a partir de OPT
                     ruta_temp, left, top, new_w, new_h = ajustar_imagen_con_margen(
-                        ruta, shape, color_fondo=(255, 255, 255)
+                        ruta,
+                        shape,
+                        color_fondo=(255, 255, 255)
                     )
 
-                    # Inserta la imagen en PowerPoint
+                    # Inserta la imagen PRO en PowerPoint
                     pic = slide.shapes.add_picture(
                         ruta_temp,
                         left,
@@ -1616,6 +2037,7 @@ def procesar_imagenes(prs, CARPETA_IMAGENES):
             print("⚠ No se encontró marco para:", archivo)
 
     return total
+
 
 
 
@@ -1655,13 +2077,14 @@ def limpiar_rango(nombre):
 
     rangos = {
         "mayor", "my","m.y",
-        "teniente", "tn", "tte","t.te",
+        "teniente", "tn", "tte","t", "te",
         "capitan", "cap", "cpt",
         "coronel", "cr", "cor",
         "subteniente", "st", "si",
         "sargento", "sg", "sgto", "sgt",
         "intendente", "int", "it",
         "patrullero", "pt",
+        "cabo", "Cbo", "cbo",
         "oficial", "of",
         "doctor", "doct", "dr"
     }
