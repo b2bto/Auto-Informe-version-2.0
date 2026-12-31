@@ -69,7 +69,140 @@ else:
 
 os.chdir(base_dir)
 
+import generar_informe as motor
 from generar_informe import generar_informe
+
+# ==========================================
+# ADMINISTRACIÓN DE DIAPOSITIVAS
+# ==========================================
+
+def administrar_diapositivas():
+
+    try:
+        catalogo = motor.obtener_catalogo_diapositivas()
+        configuracion = motor.cargar_configuracion_diapositivas()
+    except Exception as e:
+        messagebox.showerror("Administrar diapositivas", str(e), parent=ventana)
+        return
+
+    if not catalogo:
+        messagebox.showwarning(
+            "Administrar diapositivas",
+            "No se encontraron diapositivas configurables.",
+            parent=ventana
+        )
+        return
+
+    dialogo = tk.Toplevel(ventana)
+    dialogo.title("Administrar diapositivas")
+    dialogo.geometry("650x680")
+    dialogo.minsize(560, 500)
+    dialogo.configure(bg=COLOR_FONDO)
+    dialogo.transient(ventana)
+    dialogo.grab_set()
+
+    tk.Label(
+        dialogo,
+        text="ADMINISTRACIÓN DE DIAPOSITIVAS",
+        font=("Segoe UI", 13, "bold"),
+        bg=COLOR_FONDO,
+        fg=COLOR_TEXTO
+    ).pack(pady=(16, 4))
+
+    tk.Label(
+        dialogo,
+        text="Esta selección se aplicará a los tres turnos: mañana, tarde y noche.",
+        font=("Segoe UI", 9),
+        bg=COLOR_FONDO,
+        fg=COLOR_SECUNDARIO,
+        wraplength=590
+    ).pack(pady=(0, 10))
+
+    contenedor = tk.Frame(dialogo, bg=COLOR_PANEL)
+    contenedor.pack(fill="both", expand=True, padx=18, pady=8)
+
+    lienzo = tk.Canvas(contenedor, bg=COLOR_PANEL, highlightthickness=0)
+    barra = ttk.Scrollbar(contenedor, orient="vertical", command=lienzo.yview)
+    lista = tk.Frame(lienzo, bg=COLOR_PANEL)
+    ventana_lista = lienzo.create_window((0, 0), window=lista, anchor="nw")
+
+    lista.bind(
+        "<Configure>",
+        lambda e: lienzo.configure(scrollregion=lienzo.bbox("all"))
+    )
+    lienzo.bind(
+        "<Configure>",
+        lambda e: lienzo.itemconfigure(ventana_lista, width=e.width)
+    )
+    lienzo.configure(yscrollcommand=barra.set)
+    lienzo.pack(side="left", fill="both", expand=True)
+    barra.pack(side="right", fill="y")
+
+    variables = {}
+    excluidas = set(configuracion.get("general", []))
+
+    for elemento in catalogo:
+        layout = elemento["layout"]
+        texto = f"{elemento['numero']}. {elemento['titulo']}"
+        variable = tk.BooleanVar(value=layout in excluidas)
+        variables[layout] = variable
+
+        tk.Checkbutton(
+            lista,
+            text=texto,
+            variable=variable,
+            onvalue=True,
+            offvalue=False,
+            bg=COLOR_PANEL,
+            fg=COLOR_TEXTO,
+            selectcolor=COLOR_PANEL_SECUNDARIO,
+            activebackground=COLOR_PANEL,
+            activeforeground=COLOR_TEXTO,
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+            wraplength=550
+        ).pack(fill="x", anchor="w", padx=10, pady=4)
+
+    tk.Label(
+        dialogo,
+        text="Marque una sección para excluirla. Desmárquela para incluirla.",
+        font=("Segoe UI", 8),
+        bg=COLOR_FONDO,
+        fg=COLOR_SECUNDARIO
+    ).pack(pady=(2, 4))
+
+    pie = tk.Frame(dialogo, bg=COLOR_FONDO)
+    pie.pack(fill="x", padx=18, pady=(4, 16))
+
+    def guardar():
+        nueva = {
+            "general": [nombre for nombre, variable in variables.items() if variable.get()]
+        }
+        try:
+            motor.guardar_configuracion_diapositivas(nueva)
+        except Exception as e:
+            messagebox.showerror("Error", str(e), parent=dialogo)
+            return
+
+        messagebox.showinfo(
+            "Configuración guardada",
+            "La selección se guardó y se aplicará a los tres turnos.",
+            parent=dialogo
+        )
+        dialogo.destroy()
+
+    tk.Button(
+        pie, text="CANCELAR", command=dialogo.destroy,
+        font=("Segoe UI", 9, "bold"), bg=COLOR_PANEL_SECUNDARIO,
+        fg=COLOR_TEXTO, bd=0, padx=18, pady=9, cursor="hand2"
+    ).pack(side="right", padx=(8, 0))
+
+    tk.Button(
+        pie, text="GUARDAR CONFIGURACIÓN", command=guardar,
+        font=("Segoe UI", 9, "bold"), bg=COLOR_PRINCIPAL,
+        fg=COLOR_TEXTO, bd=0, padx=18, pady=9, cursor="hand2"
+    ).pack(side="right")
 
 # ==========================================
 # VENTANA PRINCIPAL
@@ -221,6 +354,8 @@ def animar_proceso():
 
 def bloquear_interfaz():
 
+    boton_administrar.config(state="disabled")
+
     boton.config(
         text="PROCESANDO...",
         bg=COLOR_PANEL_SECUNDARIO,
@@ -243,6 +378,8 @@ def bloquear_interfaz():
 
 
 def habilitar_interfaz():
+
+    boton_administrar.config(state="normal")
 
     boton.config(
         text="GENERAR INFORME",
@@ -562,6 +699,23 @@ boton.pack(
 
 boton.bind("<Enter>", on_enter)
 boton.bind("<Leave>", on_leave)
+
+# Configuración general de diapositivas para los tres turnos.
+boton_administrar = tk.Button(
+    panel,
+    text="ADMINISTRAR DIAPOSITIVAS",
+    command=administrar_diapositivas,
+    font=("Segoe UI", 9, "bold"),
+    bg=COLOR_PRINCIPAL,
+    fg=COLOR_TEXTO,
+    activebackground=COLOR_HOVER,
+    activeforeground=COLOR_TEXTO,
+    bd=0,
+    relief="flat",
+    cursor="hand2",
+    height=2
+)
+boton_administrar.pack(fill="x", padx=30, pady=(0, 12))
 
 
 # ==========================================

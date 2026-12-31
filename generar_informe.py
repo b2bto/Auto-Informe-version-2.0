@@ -7,6 +7,7 @@ import copy  # Para clonar objetos (en este caso diapositivas)
 import time  # Para pausas del sistema
 from datetime import datetime, timedelta  # Manejo de fechas y tiempos
 import re
+import json
 import pythoncom
 
 # Librerías externas
@@ -39,6 +40,7 @@ else:
 
 # Rutas principales de archivos
 RUTA_EXCEL = os.path.join(BASE_DIR, "incidentes_mes.xlsx")
+RUTA_CONFIGURACION = os.path.join(BASE_DIR, "configuracion.json")
 RUTA_PLANTILLA_8AM = os.path.join(BASE_DIR,"plantilla-8am.pptx")
 RUTA_PLANTILLA_2PM = os.path.join(BASE_DIR,"plantilla-2pm.pptx")
 RUTA_PLANTILLA_8PM = os.path.join(BASE_DIR,"plantilla-8pm.pptx")
@@ -160,12 +162,174 @@ DIAPOSITIVAS_CONTINUIDAD = 2
 # Novedades pasa a tener numeración 18.
 BASE_TITULO_NOVEDADES = 18
 
-# DIAPOSITIVAS QUE SE DEBEN EXCLUIR
-# Formato: nombre del diseño : número original de la sección
+# CONFIGURACIÓN DE DIAPOSITIVAS
+# La plantilla original nunca se modifica. La exclusión se aplica
+# únicamente a la copia que se genera para cada informe.
 
-DIAPOSITIVAS_EXCLUIR = {
-    "D25": 16,
+CONFIGURACION_DIAPOSITIVAS_DEFAULT = {
+    "general": ["D25"]
 }
+
+
+def cargar_configuracion_diapositivas():
+    if not os.path.exists(RUTA_CONFIGURACION):
+        return copy.deepcopy(CONFIGURACION_DIAPOSITIVAS_DEFAULT)
+
+    try:
+        with open(RUTA_CONFIGURACION, "r", encoding="utf-8") as archivo:
+            configuracion = json.load(archivo)
+
+        configuracion.setdefault("general", ["D25"])
+
+        # Compatibilidad con configuraciones anteriores:
+        # desde esta versión las exclusiones son siempre globales.
+        # Se ignoran las antiguas listas individuales por turno.
+        return {"general": list(configuracion.get("general", ["D25"]))}
+
+    except Exception as e:
+        raise InformeError(
+            f"No se pudo leer configuracion.json. Detalle: {e}"
+        ) from e
+
+
+def guardar_configuracion_diapositivas(configuracion):
+    try:
+        # Guardar únicamente la configuración general para los tres turnos.
+        configuracion = {"general": list(configuracion.get("general", []))}
+        temporal = RUTA_CONFIGURACION + ".tmp"
+
+        with open(temporal, "w", encoding="utf-8") as archivo:
+            json.dump(configuracion, archivo, ensure_ascii=False, indent=4)
+
+        os.replace(temporal, RUTA_CONFIGURACION)
+
+    except Exception as e:
+        raise InformeError(
+            f"No se pudo guardar configuracion.json. Detalle: {e}"
+        ) from e
+
+
+def obtener_catalogo_diapositivas():
+    rutas = [
+        RUTA_PLANTILLA_8AM,
+        RUTA_PLANTILLA_2PM,
+        RUTA_PLANTILLA_8PM
+    ]
+
+    catalogo = {}
+
+    for ruta in rutas:
+        if not os.path.exists(ruta):
+            continue
+
+        try:
+            presentacion = Presentation(ruta)
+        except Exception as e:
+            raise InformeError(
+                f"No se pudo leer la plantilla {os.path.basename(ruta)}: {e}"
+            ) from e
+
+        layouts_usados = {
+            slide.slide_layout.name for slide in presentacion.slides
+        }
+
+        for layout in presentacion.slide_layouts:
+            if layout.name not in layouts_usados or layout.name == "D2":
+                continue
+
+            fuentes_shapes = [layout.shapes]
+
+            for grupo_shapes in fuentes_shapes:
+                for shape in grupo_shapes:
+                    if not shape.has_text_frame:
+                        continue
+
+                    for parrafo in shape.text_frame.paragraphs:
+                        coincidencia = re.match(
+                            r"^\s*(\d+)\.\s*(.+?)\s*$",
+                            parrafo.text
+                        )
+
+                        if coincidencia:
+                            numero = int(coincidencia.group(1))
+                            titulo = coincidencia.group(2).strip()
+
+                            catalogo[layout.name] = {
+                                "layout": layout.name,
+                                "numero": numero,
+                                "titulo": titulo
+                            }
+                            break
+
+                    if layout.name in catalogo:
+                        break
+
+                if layout.name in catalogo:
+                    break
+
+    # Novedades (D28) puede tener su título dibujado en el patrón.
+    # En ese caso se incorpora al catálogo por el nombre del diseño.
+    if "D28" not in catalogo:
+        for ruta in rutas:
+            if not os.path.exists(ruta):
+                continue
+            presentacion = Presentation(ruta)
+            if "D28" in {slide.slide_layout.name for slide in presentacion.slides}:
+                catalogo["D28"] = {
+                    "layout": "D28",
+                    "numero": BASE_TITULO_NOVEDADES,
+                    "titulo": "Novedades"
+                }
+                break
+
+    # Compatibilidad con la exclusión que ya existía en el programa.
+    # Se muestra aunque el título de D25 esté dibujado en el patrón y no
+    # sea legible como texto desde python-pptx.
+    if "D25" not in catalogo:
+        for ruta in rutas:
+            if not os.path.exists(ruta):
+                continue
+            presentacion = Presentation(ruta)
+            if (
+                "D25" in {
+                    slide.slide_layout.name for slide in presentacion.slides
+                }
+            ):
+                catalogo["D25"] = {
+                    "layout": "D25",
+                    "numero": 16,
+                    "titulo": "Disponibilidad VPN VESTA FW_CUNI"
+                }
+                break
+
+    return sorted(
+        catalogo.values(),
+        key=lambda elemento: (elemento["numero"], elemento["layout"])
+    )
+
+
+def obtener_diapositivas_excluir(turno=None, prs=None):
+    # La misma selección se aplica a mañana, tarde y noche.
+    configuracion = cargar_configuracion_diapositivas()
+    exclusiones = configuracion["general"]
+
+    catalogo = obtener_catalogo_diapositivas()
+
+    layouts_presentes = None
+    if prs is not None:
+        layouts_presentes = {
+            slide.slide_layout.name for slide in prs.slides
+        }
+
+    return {
+        elemento["layout"]: elemento["numero"]
+        for elemento in catalogo
+        if elemento["layout"] in exclusiones
+        and (
+            layouts_presentes is None
+            or elemento["layout"] in layouts_presentes
+        )
+    }
 
 
 # FORMATO CORPORATIVO TEXTO
@@ -221,9 +385,10 @@ def obtener_slide_por_shape(prs, nombre_shape):
 
 # CALCULAR NUMERACIÓN ACTUAL DE UNA SECCIÓN
 
-def obtener_numero_seccion_actual(numero_original):
+def obtener_numero_seccion_actual(numero_original, diapositivas_excluir=None):
 
-    numeros_excluidos = set(DIAPOSITIVAS_EXCLUIR.values())
+    diapositivas_excluir = diapositivas_excluir or {}
+    numeros_excluidos = set(diapositivas_excluir.values())
 
     desplazamiento = sum(
         1 for numero in numeros_excluidos
@@ -278,228 +443,145 @@ def actualizar_numero_parrafo(parrafo, nuevo_numero):
 
 # ACTUALIZAR ÍNDICE Y TÍTULOS DEL PATRÓN
 
-def actualizar_indice_y_titulos(prs):
+def actualizar_indice_y_titulos(prs, diapositivas_excluir=None):
 
-    numeros_excluidos = set(DIAPOSITIVAS_EXCLUIR.values())
+    diapositivas_excluir = diapositivas_excluir or {}
+    numeros_excluidos = set(diapositivas_excluir.values())
+    novedades_excluidas = (
+        "D28" in diapositivas_excluir
+        or BASE_TITULO_NOVEDADES in numeros_excluidos
+    )
 
-    # BUSCAR EL DISEÑO DEL ÍNDICE
     disenos_indice = [
         layout for layout in prs.slide_layouts
         if layout.name == "D2"
     ]
-
     if len(disenos_indice) != 1:
-        raise InformeError(
-            "No se encontró de forma única el diseño D2 del índice."
-        )
+        raise InformeError("No se encontró de forma única el diseño D2 del índice.")
 
     layout_indice = disenos_indice[0]
-
-    # BUSCAR EL CUADRO DE TEXTO DEL ÍNDICE
     shapes_indice = [
         shape for shape in layout_indice.shapes
         if shape.name == "Indice-Txt"
     ]
-
     if len(shapes_indice) != 1:
-        raise InformeError(
-            "No se encontró el cuadro de texto Indice-Txt."
-        )
+        raise InformeError("No se encontró el cuadro de texto Indice-Txt.")
 
     shape_indice = shapes_indice[0]
 
-    # ACTUALIZAR LOS RENGLONES DEL ÍNDICE
+    # Quitar secciones excluidas y renumerar las restantes.
     for parrafo in list(shape_indice.text_frame.paragraphs):
-
-        coincidencia = re.match(
-            r"^\s*(\d+)(?=\.\s)",
-            parrafo.text
-        )
-
+        coincidencia = re.match(r"^\s*(\d+)(?=\.\s)", parrafo.text)
         if not coincidencia:
             continue
-
         numero_original = int(coincidencia.group(1))
-
-        # ELIMINAR DEL ÍNDICE LAS SECCIONES EXCLUIDAS
         if numero_original in numeros_excluidos:
-
             parrafo._p.getparent().remove(parrafo._p)
             continue
-
-        # DESPLAZAR LA NUMERACIÓN DE LAS SECCIONES POSTERIORES
         numero_nuevo = obtener_numero_seccion_actual(
-            numero_original
+            numero_original, diapositivas_excluir
         )
-
         if numero_nuevo != numero_original:
+            actualizar_numero_parrafo(parrafo, numero_nuevo)
 
-            actualizar_numero_parrafo(
-                parrafo,
-                numero_nuevo
-            )
-
-    # BUSCAR EL RENGLÓN ORIGINAL DE NOVEDADES
-    parrafo_novedades = None
-
-    for parrafo in shape_indice.text_frame.paragraphs:
-
-        if re.match(
-            r"^\s*\d+\.\s*Novedades\s*$",
-            parrafo.text,
-            re.IGNORECASE
-        ):
-            parrafo_novedades = parrafo
-            break
-
-    if parrafo_novedades is None:
-        raise InformeError(
-            "No se encontró el renglón Novedades en el índice."
-        )
-
-    # CONTAR LAS DIAPOSITIVAS DE NOVEDADES GENERADAS
-    total_novedades = sum(
-        1
-        for slide in prs.slides
-        if any(
-            shape.name == "titulo-Novedades"
-            for shape in slide.shapes
-        )
-    )
-
-    if total_novedades == 0:
-        raise InformeError(
-            "No se encontraron diapositivas de Novedades."
-        )
-
-    # AGREGAR UNA ENTRADA POR CADA DIAPOSITIVA ADICIONAL
-    numero_base = int(
-        re.match(r"^\s*(\d+)", parrafo_novedades.text).group(1)
-    )
-
-    ultimo_parrafo_xml = parrafo_novedades._p
-
-    for i in range(1, total_novedades):
-
-        # COPIAR EL PÁRRAFO ORIGINAL PARA CONSERVAR SU FORMATO
-        nuevo_parrafo = copy.deepcopy(parrafo_novedades._p)
-
-        elementos_texto = nuevo_parrafo.xpath(".//a:t")
-
-        if not elementos_texto:
-            raise InformeError(
-                "No fue posible copiar el formato del índice."
-            )
-    
-        # ACTUALIZAR EL NÚMERO SIN PERDER EL FORMATO
-        texto_completo = "".join(
-            elemento.text or ""
-            for elemento in elementos_texto
-        )
-
-        coincidencia = re.match(
-            r"^(\s*)(\d+)",
-            texto_completo
-        )
-
-        if not coincidencia:
-            raise InformeError(
-                "No fue posible numerar una continuación de Novedades."
-            )
-
-        inicio, fin = coincidencia.span(2)
-        posicion = 0
-
-        for elemento in elementos_texto:
-
-            texto = elemento.text or ""
-            inicio_elemento = posicion
-            fin_elemento = posicion + len(texto)
-
-            if inicio_elemento <= inicio and fin <= fin_elemento:
-
-                inicio_local = inicio - inicio_elemento
-                fin_local = fin - inicio_elemento
-
-                elemento.text = (
-                    texto[:inicio_local]
-                    + str(numero_base + i)
-                    + texto[fin_local:]
-                )
-
+    # Novedades solo se procesa si está incluida. Si se excluyó, su
+    # renglón ya fue retirado y no debe generar un error.
+    if not novedades_excluidas:
+        parrafo_novedades = None
+        for parrafo in shape_indice.text_frame.paragraphs:
+            if re.match(r"^\s*\d+\.\s*Novedades\s*$", parrafo.text, re.IGNORECASE):
+                parrafo_novedades = parrafo
                 break
+        if parrafo_novedades is None:
+            raise InformeError("No se encontró el renglón Novedades en el índice.")
 
-            posicion = fin_elemento
-
-        # AGREGAR EL TEXTO DE CONTINUACIÓN
-        ultimo_elemento = elementos_texto[-1]
-
-        ultimo_elemento.text = (
-            (ultimo_elemento.text or "")
-            + " (continuación)"
+        total_novedades = sum(
+            1 for slide in prs.slides
+            if any(shape.name == "titulo-Novedades" for shape in slide.shapes)
         )
+        if total_novedades == 0:
+            raise InformeError("No se encontraron diapositivas de Novedades.")
 
-        # INSERTAR DESPUÉS DEL RENGLÓN ANTERIOR
-        ultimo_parrafo_xml.addnext(nuevo_parrafo)
-        ultimo_parrafo_xml = nuevo_parrafo
+        numero_base = int(re.match(r"^\s*(\d+)", parrafo_novedades.text).group(1))
+        ultimo_parrafo_xml = parrafo_novedades._p
+        for i in range(1, total_novedades):
+            nuevo_parrafo = copy.deepcopy(parrafo_novedades._p)
+            elementos_texto = nuevo_parrafo.xpath(".//a:t")
+            if not elementos_texto:
+                raise InformeError("No fue posible copiar el formato del índice.")
+            texto_completo = "".join(elemento.text or "" for elemento in elementos_texto)
+            coincidencia = re.match(r"^(\s*)(\d+)", texto_completo)
+            if not coincidencia:
+                raise InformeError("No fue posible numerar una continuación de Novedades.")
+            inicio, fin = coincidencia.span(2)
+            posicion = 0
+            for elemento in elementos_texto:
+                texto = elemento.text or ""
+                inicio_elemento = posicion
+                fin_elemento = posicion + len(texto)
+                if inicio_elemento <= inicio and fin <= fin_elemento:
+                    inicio_local = inicio - inicio_elemento
+                    fin_local = fin - inicio_elemento
+                    elemento.text = texto[:inicio_local] + str(numero_base + i) + texto[fin_local:]
+                    break
+                posicion = fin_elemento
+            elementos_texto[-1].text = (elementos_texto[-1].text or "") + " (continuación)"
+            ultimo_parrafo_xml.addnext(nuevo_parrafo)
+            ultimo_parrafo_xml = nuevo_parrafo
+        print(f"Índice de Novedades actualizado: {total_novedades} diapositiva(s).")
 
-    print(
-        f"Índice de Novedades actualizado: "
-        f"{total_novedades} diapositiva(s)."
-    )
-
-    # ACTUALIZAR TÍTULOS NUMÉRICOS EN LOS DISEÑOS
+    # Actualizar los títulos numéricos de los diseños, pasando siempre
+    # el mapa de exclusiones correspondiente al turno actual.
     for layout in prs.slide_layouts:
-
-        if layout.name in DIAPOSITIVAS_EXCLUIR:
+        if layout.name in diapositivas_excluir:
             continue
-
         for shape in layout.shapes:
-
-            if not shape.has_text_frame:
+            if not shape.has_text_frame or shape.name == "Indice-Txt":
                 continue
-
-            if shape.name == "Indice-Txt":
-                continue
-
             for parrafo in shape.text_frame.paragraphs:
-
-                coincidencia = re.match(
-                    r"^\s*(\d+)(?=\.\s)",
-                    parrafo.text
-                )
-
+                coincidencia = re.match(r"^\s*(\d+)(?=\.\s)", parrafo.text)
                 if not coincidencia:
                     continue
-
                 numero_original = int(coincidencia.group(1))
-
                 numero_nuevo = obtener_numero_seccion_actual(
-                    numero_original
+                    numero_original, diapositivas_excluir
                 )
-
                 if numero_nuevo != numero_original:
-
-                    actualizar_numero_parrafo(
-                        parrafo,
-                        numero_nuevo
-                    )
+                    actualizar_numero_parrafo(parrafo, numero_nuevo)
 
     print("Índice y títulos actualizados correctamente.")
 
 
 # ELIMINAR DIAPOSITIVAS EXCLUIDAS
 
-def eliminar_diapositivas_excluidas(prs):
+def eliminar_diapositivas_excluidas(prs, diapositivas_excluir=None):
 
-    if not DIAPOSITIVAS_EXCLUIR:
+    diapositivas_excluir = diapositivas_excluir or {}
+
+    if not diapositivas_excluir:
         print("No hay diapositivas para excluir.")
         return
 
-    indices_eliminar = []
+    indices_eliminar = set()
 
-    # VALIDAR TODAS LAS DIAPOSITIVAS ANTES DE ELIMINAR
-    for nombre_diseno in DIAPOSITIVAS_EXCLUIR:
+    # Novedades puede tener varias páginas clonadas con el mismo diseño D28.
+    # Se eliminan todas, no se exige que exista una sola.
+    novedades_excluidas = (
+        "D28" in diapositivas_excluir
+        or BASE_TITULO_NOVEDADES in diapositivas_excluir.values()
+    )
+    if novedades_excluidas:
+        for indice, slide in enumerate(prs.slides):
+            tiene_titulo_novedades = any(
+                shape.name == "titulo-Novedades" for shape in slide.shapes
+            )
+            if slide.slide_layout.name == "D28" or tiene_titulo_novedades:
+                indices_eliminar.add(indice)
+
+    # Las demás secciones deben corresponder a una sola diapositiva.
+    for nombre_diseno in diapositivas_excluir:
+        if nombre_diseno == "D28":
+            continue
 
         encontradas = [
             i for i, slide in enumerate(prs.slides)
@@ -507,27 +589,20 @@ def eliminar_diapositivas_excluidas(prs):
         ]
 
         if len(encontradas) != 1:
-
             raise InformeError(
                 f"Se esperaba encontrar una sola diapositiva "
                 f"con el diseño '{nombre_diseno}', pero se encontraron "
                 f"{len(encontradas)}."
             )
 
-        indices_eliminar.append(encontradas[0])
+        indices_eliminar.add(encontradas[0])
 
-    # ELIMINAR DESDE LA ÚLTIMA POSICIÓN
+    # Eliminar desde la última posición para no alterar los índices pendientes.
     for indice in sorted(indices_eliminar, reverse=True):
-
         slide_id = prs.slides._sldIdLst[indice]
-
         prs.part.drop_rel(slide_id.rId)
         prs.slides._sldIdLst.remove(slide_id)
-
-        print(
-            f"Diapositiva eliminada: "
-            f"{indice + 1}"
-        )
+        print(f"Diapositiva eliminada: {indice + 1}")
 
 # DETECTAR TURNO AUTOMATICO
 # Esta función detecta el turno dependiendo de la hora actual
@@ -1881,7 +1956,7 @@ def calcular_tamano_bloque(novedades):
     
 
 # ACTUALIZAR DIAPOSITIVA NOVEDADES
-def actualizar_diapositiva_26(prs, turno):
+def actualizar_diapositiva_26(prs, turno, diapositivas_excluir=None):
 
     # Novedades ahora está después de las dos páginas nuevas.
     slide_index = INDICE_NOVEDADES + DIAPOSITIVAS_CONTINUIDAD
@@ -1903,7 +1978,7 @@ def actualizar_diapositiva_26(prs, turno):
 
     MAX_POR_SLIDE = 4
     BASE_TITULO = obtener_numero_seccion_actual(
-        BASE_TITULO_NOVEDADES
+        BASE_TITULO_NOVEDADES, diapositivas_excluir
     )
 
     # Divido las novedades en bloques de máximo 4.
@@ -2514,11 +2589,12 @@ def exportar_pdf(ruta_pptx, ruta_pdf):
         print("Presentación abierta correctamente.")
 
         # ==========================================
-        # CENTRAR IMAGEN D7 RESPECTO AL TEXTO VISIBLE
+        # AJUSTES VISUALES D7 (SOLO SI LAS DIAPOSITIVAS EXISTEN)
         # ==========================================
 
+        # D7 puede haber sido excluida desde la administración general.
+        # En ese caso, no se realiza el centrado y la exportación continúa.
         slide_d7 = None
-
         for s in presentation.Slides:
             for shape in s.Shapes:
                 if shape.Name == "txt-D7":
@@ -2527,29 +2603,21 @@ def exportar_pdf(ruta_pptx, ruta_pdf):
             if slide_d7 is not None:
                 break
 
-        if slide_d7 is None:
-            raise Exception("No se encontró txt-D7.")
+        if slide_d7 is not None:
+            try:
+                texto = slide_d7.Shapes("txt-D7")
+                imagen = slide_d7.Shapes("imagen-D7")
+                rango = texto.TextFrame2.TextRange
+                centro_texto = rango.BoundTop + rango.BoundHeight / 2
+                imagen.Top = centro_texto - imagen.Height / 2
+                print("Imagen D7 centrada respecto al texto visible.")
+            except Exception as e:
+                print(f"⚠ Se omite el centrado de imagen D7: {e}")
+        else:
+            print("ℹ D7 no está incluida; se omite su ajuste visual.")
 
-        texto = slide_d7.Shapes("txt-D7")
-        imagen = slide_d7.Shapes("imagen-D7")
-
-        rango = texto.TextFrame2.TextRange
-
-        centro_texto = (
-            rango.BoundTop
-            + rango.BoundHeight / 2
-        )
-
-        imagen.Top = centro_texto - imagen.Height / 2
-
-        print("Imagen D7 centrada respecto al texto visible.")
-
-        # ==========================================
-        # CENTRAR IMAGEN D7-1 RESPECTO AL TEXTO
-        # ==========================================
-
+        # D7-1 también puede no existir si se excluyó Estado General.
         slide_d7_1 = None
-
         for s in presentation.Slides:
             for shape in s.Shapes:
                 if shape.Name == "txt-D7-1":
@@ -2558,29 +2626,23 @@ def exportar_pdf(ruta_pptx, ruta_pdf):
             if slide_d7_1 is not None:
                 break
 
-        if slide_d7_1 is None:
-            raise Exception("No se encontró txt-D7-1.")
-
-        texto_1 = slide_d7_1.Shapes("txt-D7-1")
-        imagen_1 = slide_d7_1.Shapes("imagen-D7-1")
-        marco_1 = slide_d7_1.Shapes("imgMarco-D7-1")
-
-        rango_1 = texto_1.TextFrame2.TextRange
-
-        centro_texto_1 = (
-            rango_1.BoundTop
-            + rango_1.BoundHeight / 2
-        )
-
-        desplazamiento_1 = (
-            centro_texto_1
-            - (imagen_1.Top + imagen_1.Height / 2)
-        )
-
-        imagen_1.Top += desplazamiento_1
-        marco_1.Top += desplazamiento_1
-
-        print("✅ Imagen D7-1 centrada respecto al texto.")
+        if slide_d7_1 is not None:
+            try:
+                texto_1 = slide_d7_1.Shapes("txt-D7-1")
+                imagen_1 = slide_d7_1.Shapes("imagen-D7-1")
+                marco_1 = slide_d7_1.Shapes("imgMarco-D7-1")
+                rango_1 = texto_1.TextFrame2.TextRange
+                centro_texto_1 = rango_1.BoundTop + rango_1.BoundHeight / 2
+                desplazamiento_1 = (
+                    centro_texto_1 - (imagen_1.Top + imagen_1.Height / 2)
+                )
+                imagen_1.Top += desplazamiento_1
+                marco_1.Top += desplazamiento_1
+                print("✅ Imagen D7-1 centrada respecto al texto.")
+            except Exception as e:
+                print(f"⚠ Se omite el centrado de imagen D7-1: {e}")
+        else:
+            print("ℹ D7-1 no está incluida; se omite su ajuste visual.")
 
         # ==========================================
         # AJUSTAR ÍNDICE D2 SOLO SI SE DESBORDA
@@ -2748,15 +2810,19 @@ def generar_informe(turno_manual=None):
             f"Puede estar dañada o bloqueada. Detalle: {e}"
         ) from e
 
+    # Obtener las diapositivas que se excluirán en este turno.
+    # La presentación se abre desde la plantilla original, que permanece intacta.
+    diapositivas_excluir = obtener_diapositivas_excluir(turno, prs)
+
     # Actualizaciones de contenido
     actualizar_texto(prs, hora_inicio, hora_fin)
     actualizar_subtitulo_diapositiva_8(prs)
     actualizar_diapositiva_7(prs)
     actualizar_estado_general(prs)
 
-    # Novedades ahora comienza en D28.
-    # El mensaje de continuidad se genera según el turno del informe.
-    actualizar_diapositiva_26(prs, turno)
+    # Novedades se genera únicamente cuando está habilitada para este turno.
+    if "D28" not in diapositivas_excluir and BASE_TITULO_NOVEDADES not in diapositivas_excluir.values():
+        actualizar_diapositiva_26(prs, turno, diapositivas_excluir)
 
     # Obtiene nombres desde el portapapeles (WhatsApp)
     disponibles = obtener_disponibles_portapapeles()
@@ -2777,8 +2843,8 @@ def generar_informe(turno_manual=None):
         actualizar_estadisticas_8am(prs)
 
     # ACTUALIZAR ÍNDICE Y ELIMINAR DIAPOSITIVAS
-    actualizar_indice_y_titulos(prs)
-    eliminar_diapositivas_excluidas(prs)
+    actualizar_indice_y_titulos(prs, diapositivas_excluir)
+    eliminar_diapositivas_excluidas(prs, diapositivas_excluir)
   
     # GENERAR NOMBRE DE ARCHIVO
     ahora = datetime.now()
