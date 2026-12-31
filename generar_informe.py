@@ -160,6 +160,13 @@ DIAPOSITIVAS_CONTINUIDAD = 2
 # Novedades pasa a tener numeración 18.
 BASE_TITULO_NOVEDADES = 18
 
+# DIAPOSITIVAS QUE SE DEBEN EXCLUIR
+# Formato: nombre del diseño : número original de la sección
+
+DIAPOSITIVAS_EXCLUIR = {
+    "D25": 16,
+}
+
 
 # FORMATO CORPORATIVO TEXTO
 
@@ -211,8 +218,318 @@ def obtener_slide_por_shape(prs, nombre_shape):
 
     return None
 
-# DETECTAR TURNO AUTOMATICO
 
+# CALCULAR NUMERACIÓN ACTUAL DE UNA SECCIÓN
+
+def obtener_numero_seccion_actual(numero_original):
+
+    numeros_excluidos = set(DIAPOSITIVAS_EXCLUIR.values())
+
+    desplazamiento = sum(
+        1 for numero in numeros_excluidos
+        if numero < numero_original
+    )
+
+    return numero_original - desplazamiento
+
+
+# CAMBIAR NÚMERO CONSERVANDO EL FORMATO DEL TEXTO
+
+def actualizar_numero_parrafo(parrafo, nuevo_numero):
+
+    coincidencia = re.match(
+        r"^(\s*)(\d+)(?=\.\s)",
+        parrafo.text
+    )
+
+    if not coincidencia:
+        return False
+
+    inicio, fin = coincidencia.span(2)
+
+    posicion = 0
+
+    for run in parrafo.runs:
+
+        texto = run.text
+        inicio_run = posicion
+        fin_run = posicion + len(texto)
+
+        if inicio_run <= inicio and fin <= fin_run:
+
+            inicio_local = inicio - inicio_run
+            fin_local = fin - inicio_run
+
+            run.text = (
+                texto[:inicio_local]
+                + str(nuevo_numero)
+                + texto[fin_local:]
+            )
+
+            return True
+
+        posicion = fin_run
+
+    raise InformeError(
+        "No fue posible actualizar la numeración "
+        "sin alterar el formato del párrafo."
+    )
+
+
+# ACTUALIZAR ÍNDICE Y TÍTULOS DEL PATRÓN
+
+def actualizar_indice_y_titulos(prs):
+
+    numeros_excluidos = set(DIAPOSITIVAS_EXCLUIR.values())
+
+    # BUSCAR EL DISEÑO DEL ÍNDICE
+    disenos_indice = [
+        layout for layout in prs.slide_layouts
+        if layout.name == "D2"
+    ]
+
+    if len(disenos_indice) != 1:
+        raise InformeError(
+            "No se encontró de forma única el diseño D2 del índice."
+        )
+
+    layout_indice = disenos_indice[0]
+
+    # BUSCAR EL CUADRO DE TEXTO DEL ÍNDICE
+    shapes_indice = [
+        shape for shape in layout_indice.shapes
+        if shape.name == "Indice-Txt"
+    ]
+
+    if len(shapes_indice) != 1:
+        raise InformeError(
+            "No se encontró el cuadro de texto Indice-Txt."
+        )
+
+    shape_indice = shapes_indice[0]
+
+    # ACTUALIZAR LOS RENGLONES DEL ÍNDICE
+    for parrafo in list(shape_indice.text_frame.paragraphs):
+
+        coincidencia = re.match(
+            r"^\s*(\d+)(?=\.\s)",
+            parrafo.text
+        )
+
+        if not coincidencia:
+            continue
+
+        numero_original = int(coincidencia.group(1))
+
+        # ELIMINAR DEL ÍNDICE LAS SECCIONES EXCLUIDAS
+        if numero_original in numeros_excluidos:
+
+            parrafo._p.getparent().remove(parrafo._p)
+            continue
+
+        # DESPLAZAR LA NUMERACIÓN DE LAS SECCIONES POSTERIORES
+        numero_nuevo = obtener_numero_seccion_actual(
+            numero_original
+        )
+
+        if numero_nuevo != numero_original:
+
+            actualizar_numero_parrafo(
+                parrafo,
+                numero_nuevo
+            )
+
+    # BUSCAR EL RENGLÓN ORIGINAL DE NOVEDADES
+    parrafo_novedades = None
+
+    for parrafo in shape_indice.text_frame.paragraphs:
+
+        if re.match(
+            r"^\s*\d+\.\s*Novedades\s*$",
+            parrafo.text,
+            re.IGNORECASE
+        ):
+            parrafo_novedades = parrafo
+            break
+
+    if parrafo_novedades is None:
+        raise InformeError(
+            "No se encontró el renglón Novedades en el índice."
+        )
+
+    # CONTAR LAS DIAPOSITIVAS DE NOVEDADES GENERADAS
+    total_novedades = sum(
+        1
+        for slide in prs.slides
+        if any(
+            shape.name == "titulo-Novedades"
+            for shape in slide.shapes
+        )
+    )
+
+    if total_novedades == 0:
+        raise InformeError(
+            "No se encontraron diapositivas de Novedades."
+        )
+
+    # AGREGAR UNA ENTRADA POR CADA DIAPOSITIVA ADICIONAL
+    numero_base = int(
+        re.match(r"^\s*(\d+)", parrafo_novedades.text).group(1)
+    )
+
+    ultimo_parrafo_xml = parrafo_novedades._p
+
+    for i in range(1, total_novedades):
+
+        # COPIAR EL PÁRRAFO ORIGINAL PARA CONSERVAR SU FORMATO
+        nuevo_parrafo = copy.deepcopy(parrafo_novedades._p)
+
+        elementos_texto = nuevo_parrafo.xpath(".//a:t")
+
+        if not elementos_texto:
+            raise InformeError(
+                "No fue posible copiar el formato del índice."
+            )
+    
+        # ACTUALIZAR EL NÚMERO SIN PERDER EL FORMATO
+        texto_completo = "".join(
+            elemento.text or ""
+            for elemento in elementos_texto
+        )
+
+        coincidencia = re.match(
+            r"^(\s*)(\d+)",
+            texto_completo
+        )
+
+        if not coincidencia:
+            raise InformeError(
+                "No fue posible numerar una continuación de Novedades."
+            )
+
+        inicio, fin = coincidencia.span(2)
+        posicion = 0
+
+        for elemento in elementos_texto:
+
+            texto = elemento.text or ""
+            inicio_elemento = posicion
+            fin_elemento = posicion + len(texto)
+
+            if inicio_elemento <= inicio and fin <= fin_elemento:
+
+                inicio_local = inicio - inicio_elemento
+                fin_local = fin - inicio_elemento
+
+                elemento.text = (
+                    texto[:inicio_local]
+                    + str(numero_base + i)
+                    + texto[fin_local:]
+                )
+
+                break
+
+            posicion = fin_elemento
+
+        # AGREGAR EL TEXTO DE CONTINUACIÓN
+        ultimo_elemento = elementos_texto[-1]
+
+        ultimo_elemento.text = (
+            (ultimo_elemento.text or "")
+            + " (continuación)"
+        )
+
+        # INSERTAR DESPUÉS DEL RENGLÓN ANTERIOR
+        ultimo_parrafo_xml.addnext(nuevo_parrafo)
+        ultimo_parrafo_xml = nuevo_parrafo
+
+    print(
+        f"Índice de Novedades actualizado: "
+        f"{total_novedades} diapositiva(s)."
+    )
+
+    # ACTUALIZAR TÍTULOS NUMÉRICOS EN LOS DISEÑOS
+    for layout in prs.slide_layouts:
+
+        if layout.name in DIAPOSITIVAS_EXCLUIR:
+            continue
+
+        for shape in layout.shapes:
+
+            if not shape.has_text_frame:
+                continue
+
+            if shape.name == "Indice-Txt":
+                continue
+
+            for parrafo in shape.text_frame.paragraphs:
+
+                coincidencia = re.match(
+                    r"^\s*(\d+)(?=\.\s)",
+                    parrafo.text
+                )
+
+                if not coincidencia:
+                    continue
+
+                numero_original = int(coincidencia.group(1))
+
+                numero_nuevo = obtener_numero_seccion_actual(
+                    numero_original
+                )
+
+                if numero_nuevo != numero_original:
+
+                    actualizar_numero_parrafo(
+                        parrafo,
+                        numero_nuevo
+                    )
+
+    print("Índice y títulos actualizados correctamente.")
+
+
+# ELIMINAR DIAPOSITIVAS EXCLUIDAS
+
+def eliminar_diapositivas_excluidas(prs):
+
+    if not DIAPOSITIVAS_EXCLUIR:
+        print("No hay diapositivas para excluir.")
+        return
+
+    indices_eliminar = []
+
+    # VALIDAR TODAS LAS DIAPOSITIVAS ANTES DE ELIMINAR
+    for nombre_diseno in DIAPOSITIVAS_EXCLUIR:
+
+        encontradas = [
+            i for i, slide in enumerate(prs.slides)
+            if slide.slide_layout.name == nombre_diseno
+        ]
+
+        if len(encontradas) != 1:
+
+            raise InformeError(
+                f"Se esperaba encontrar una sola diapositiva "
+                f"con el diseño '{nombre_diseno}', pero se encontraron "
+                f"{len(encontradas)}."
+            )
+
+        indices_eliminar.append(encontradas[0])
+
+    # ELIMINAR DESDE LA ÚLTIMA POSICIÓN
+    for indice in sorted(indices_eliminar, reverse=True):
+
+        slide_id = prs.slides._sldIdLst[indice]
+
+        prs.part.drop_rel(slide_id.rId)
+        prs.slides._sldIdLst.remove(slide_id)
+
+        print(
+            f"Diapositiva eliminada: "
+            f"{indice + 1}"
+        )
+
+# DETECTAR TURNO AUTOMATICO
 # Esta función detecta el turno dependiendo de la hora actual
 def obtener_turno():
 
@@ -618,7 +935,6 @@ def leer_novedades(turno):
             if not row or len(row) < 4:
                 continue
 
-            fecha = row[0]
             agencia = row[1]
             novedad = row[2]
             estado = row[3]
@@ -791,42 +1107,8 @@ def contar_tipos_incidente(incidentes):
     # Retorno los tres conteos
     return malware, ransomware, otros
 
-
-# DETECTAR AMENAZA MAS REPETIDA
-
-# Esta función identifica cuál código de incidente se repite más
-def amenaza_mas_recurrente(incidentes):
-
-    # Diccionario para contar ocurrencias por código
-    conteo = {}
-
-    # Recorro los incidentes
-    for inc in incidentes:
-
-        codigo = inc["codigo"]
-
-        # Si el código no existe en el diccionario lo inicializo
-        if codigo not in conteo:
-            conteo[codigo] = 0
-
-        # Sumo una ocurrencia
-        conteo[codigo] += 1
-
-    # Si no hay datos, retorno vacío
-    if not conteo:
-        return None, 0
-
-    # Busco el código con mayor cantidad
-    codigo_top = max(conteo, key=conteo.get)
-    cantidad = conteo[codigo_top]
-
-    return codigo_top, cantidad
-
-
 # DETECTAR AGENCIAS AFECTADAS
-
 # Esta función identifica qué agencias están involucradas en los incidentes
-
 def detectar_agencias(incidentes):
 
     mapa = {
@@ -1026,6 +1308,7 @@ def generar_texto_incidentes():
 # FORMATO VISUAL CORPORATIVO
 # ==========================================
 
+
 def actualizar_diapositiva_7(prs):
 
     slide = obtener_slide_por_shape(prs, "txt-D7")
@@ -1033,8 +1316,8 @@ def actualizar_diapositiva_7(prs):
     if slide is None:
         print("❌ No se encontró la diapositiva de Incidentes.")
         return
-
     datos = generar_texto_incidentes()
+
 
     # COLORES CORPORATIVOS
     AZUL = RGBColor(27, 95, 167)
@@ -1213,15 +1496,14 @@ def actualizar_diapositiva_7(prs):
     print("❌ No se encontró el cuadro de texto txt-D7.")
 
 
+
 # GENERAR TEXTO DE ESTADO GENERAL
 
-def generar_texto_estado_general(datos, incidentes_activeeye=None):
+def generar_texto_estado_general(datos):
 
     hoy = datetime.now()
     mes = MESES[hoy.month]
     anno = hoy.year
-
-    incidentes_activeeye = incidentes_activeeye or []
 
     total_criticidad = (
         datos.get("Bajo", 0)
@@ -1230,7 +1512,19 @@ def generar_texto_estado_general(datos, incidentes_activeeye=None):
         + datos.get("Critico", 0)
     )
 
-    # RESUMEN DE AMENAZAS Y ALERTAS ACTIVAS
+    # PRIMER PÁRRAFO: RESUMEN GENERAL
+    primer_parrafo = (
+        f"Durante {mes} de {anno}, con el monitoreo SOC activo, "
+        f"se generaron {datos.get('TotalAlertas', 0)} alertas de seguridad, "
+        f"de las cuales el {datos.get('PorcentajeAutomaticas', 0)}% fueron "
+        f"resueltas de forma automatizada y "
+        f"{datos.get('InvestigacionesManuales', 0)} requirieron "
+        "investigación manual del equipo SOC."
+    )
+
+    
+    # SEGUNDO PÁRRAFO: AMENAZAS IDENTIFICADAS
+
     if total_criticidad == 0:
 
         segundo_parrafo = (
@@ -1241,96 +1535,91 @@ def generar_texto_estado_general(datos, incidentes_activeeye=None):
 
     else:
 
-        amenaza = str(datos.get("Amenaza") or "").strip()
-        estacion = str(datos.get("Estacion") or "").strip()
+        # IDENTIFICAR PRIORIDADES ACTIVAS
+        prioridades_detectadas = []
 
-        if amenaza and estacion:
-            segundo_parrafo = (
-                f"Durante el período evaluado se identificaron amenazas "
-                f"creíbles de {amenaza} en la estación {estacion} (P1-P4), "
-                "con alertas activas distribuidas según los siguientes "
-                "niveles de criticidad."
+        niveles = [
+            ("P1", "Bajo"),
+            ("P2", "Medio"),
+            ("P3", "Alto"),
+            ("P4", "Critico")
+        ]
+
+        for prioridad, campo in niveles:
+
+            if datos.get(campo, 0) > 0:
+                prioridades_detectadas.append(prioridad)
+
+        # UNIR PRIORIDADES CON "Y"
+        if len(prioridades_detectadas) > 1:
+            prioridades_txt = (
+                ", ".join(prioridades_detectadas[:-1])
+                + " y "
+                + prioridades_detectadas[-1]
             )
         else:
+            prioridades_txt = prioridades_detectadas[0]
+
+        amenaza = str(datos.get("Amenaza") or "").strip()
+
+        if amenaza:
+
             segundo_parrafo = (
-                "Durante el período evaluado se identificaron alertas activas, "
-                "distribuidas según los siguientes niveles de criticidad."
+                f"Durante el período evaluado se identificaron eventos "
+                f"relacionados con {amenaza.lower()} "
+                f"({prioridades_txt}), cuya clasificación según "
+                "los niveles de criticidad fue la siguiente:"
             )
 
-    # RESUMEN GENERAL
-    texto = [
+        else:
 
-        f"Durante {mes} de {anno}, con el monitoreo NOC activo, "
-        f"se generaron {datos.get('TotalAlertas', 0)} alertas de seguridad, "
-        f"de las cuales el {datos.get('PorcentajeAutomaticas', 0)}% fueron "
-        f"resueltas de forma automatizada y "
-        f"{datos.get('InvestigacionesManuales', 0)} requirieron "
-        "investigación manual del equipo NOC.",
+            segundo_parrafo = (
+                f"Durante el período evaluado se identificaron alertas "
+                f"activas ({prioridades_txt}), cuya clasificación según "
+                "los niveles de criticidad fue la siguiente:"
+            )
 
-        segundo_parrafo
+    # RESUMEN DINÁMICO DE PRIORIDADES P1-P4
+    prioridades = []
+
+    niveles = [
+        ("P1 – Low", "Bajo"),
+        ("P2 – Medium", "Medio"),
+        ("P3 – High", "Alto"),
+        ("P4 – Critical", "Critico")
     ]
 
-    # INCIDENTES REGISTRADOS EN ACTIVEEYE
-    if incidentes_activeeye:
+    for prioridad, campo in niveles:
 
-        malware, ransomware, otros = contar_tipos_incidente(
-            incidentes_activeeye
-        )
+        cantidad = datos.get(campo, 0)
 
-        tipos = []
+        if cantidad > 0:
+            prioridades.append(f"{prioridad} ({cantidad})")
 
-        if malware:
-            tipos.append(f"{malware} de malware")
+    resumen_prioridades = " | ".join(prioridades)
 
-        if ransomware:
-            tipos.append(f"{ransomware} de ransomware")
+    # RECOMENDACIÓN
+    recomendacion = str(datos.get("Recomendacion") or "").strip()
 
-        if otros:
-            tipos.append(f"{otros} de otro tipo")
+    # LEYENDA DE PRIORIDADES
+    leyenda_prioridades = (
+        "P1 – Low (Bajo) | P2 – Medium (Medio) | "
+        "P3 – High (Alto) | P4 – Critical (Crítico)"
+    )
 
-        tipos_txt = ", ".join(tipos)
+    # CONSTRUIR LOS CINCO BLOQUES DEL INFORME
+    texto = [
+        primer_parrafo,
+        segundo_parrafo,
+        resumen_prioridades,
+        recomendacion,
+        leyenda_prioridades
+    ]
 
-        texto.append(
-            f"Incidentes registrados: {len(incidentes_activeeye)} "
-            f"evento{'s' if len(incidentes_activeeye) != 1 else ''} "
-            f"({tipos_txt})."
-        )
-
-        # DETALLE DE INCIDENTES
-        for inc in incidentes_activeeye:
-
-            detalle = (
-                f"• {inc['codigo']} | {inc['agencia']} | "
-                f"{inc['tipo'].upper()} | "
-                f"{formatear_fecha_incidente(inc['fecha'])}"
-            )
-
-            if inc["caso"]:
-                detalle += f" | {inc['caso']}"
-
-            texto.append(detalle)
-
-    # CLASIFICACIÓN DE ALERTAS
-    texto.extend([
-
-        # NIVELES DE CRITICIDAD EN UNA SOLA LÍNEA
-        (
-            f"Bajo: ({datos.get('Bajo', 0)})     "
-            f"Medio: ({datos.get('Medio', 0)})     "
-            f"Alto: ({datos.get('Alto', 0)})     "
-            f"Crítico: ({datos.get('Critico', 0)})"
-        ),
-
-        # RECOMENDACIÓN
-        datos.get("Recomendacion", ""),
-
-        # CLASIFICACIÓN P1-P4
-        "P1 – Low | P2 – Medium | "
-        "P3 – High | P4 – Critical"
-    ])
+    # Eliminar bloques vacíos
+    texto = [linea for linea in texto if linea]
 
     return texto
-
 
 # ACTUALIZAR DIAPOSITIVA 7-1
 
@@ -1362,8 +1651,7 @@ def actualizar_estado_general(prs):
 
     # GENERAR TEXTO
     texto = generar_texto_estado_general(
-        datos,
-        incidentes_activeeye
+        datos
     )
 
     # CALCULAR TAMAÑO DE LETRA
@@ -1420,7 +1708,7 @@ def actualizar_estado_general(prs):
                     run.font.name = "Calibri"
                     run.font.size = Pt(tamano)
                     run.font.bold = True
-                    run.font.color.rgb = RGBColor(27, 95, 167)
+                    run.font.color.rgb = RGBColor(89, 89, 89)
 
                 # DETALLE DE INCIDENTES: FORMATO TIPO SONICWALL
                 elif linea.startswith("•"):
@@ -1466,9 +1754,24 @@ def actualizar_estado_general(prs):
                         # PRIORIDAD: NEGRITA
                         elif indice == 5:
                             run.font.bold = True
-                            run.font.color.rgb = RGBColor(27, 95, 167)
+                            run.font.color.rgb = RGBColor(89, 89, 89)
 
-                # CLASIFICACIÓN DE ALERTAS
+                # RESALTAR RESUMEN DINÁMICO DE PRIORIDADES P1-P4
+                elif linea.startswith(("P1", "P2", "P3", "P4")) and " (" in linea:
+
+                    p.space_before = Pt(4)
+                    p.space_after = Pt(8)
+                    p.alignment = PP_ALIGN.LEFT
+
+                    run = p.add_run()
+                    run.text = linea
+
+                    run.font.name = "Calibri"
+                    run.font.size = Pt(tamano)
+                    run.font.bold = True
+                    run.font.color.rgb = RGBColor(105, 105, 105)
+
+                # CLASIFICACIÓN DE ALERTAS Y LEYENDA P1-P4
                 elif linea.startswith(("P1", "Bajo", "Medio", "Alto", "Crítico")):
 
                     # Dejar espacio después de los niveles de criticidad
@@ -1506,29 +1809,60 @@ def actualizar_estado_general(prs):
     print("❌ No se encontró el cuadro de texto txt-D7-1.")
 
 
+
+
 # ACTUALIZAR TITULO NOVEDADES
 def actualizar_titulo_novedades(slide, numero):
 
-    for shape in slide.shapes:  # Recorre todos los elementos de la diapositiva
+    # Buscar el título original en el layout D28
+    titulo_original = None
 
-        # Busca el título que empieza con "titulo-D"
-        if shape.name.startswith("titulo-D") and shape.has_text_frame:
+    for shape in slide.slide_layout.shapes:
+        if shape.name == "15-Novedades":
+            titulo_original = shape
+            break
 
-            tf = shape.text_frame
-            tf.clear()  # Limpia el contenido
+    if titulo_original is None:
+        print("❌ No se encontró el título original del layout D28.")
+        return
 
-            p = tf.paragraphs[0]
-            p.alignment = PP_ALIGN.LEFT  # Alineación a la izquierda
+    # Quitar el texto heredado del layout.
+    # Los títulos se crearán individualmente en cada diapositiva.
+    titulo_original.text_frame.clear()
 
-            run = p.add_run()
-            run.text = f"{numero}. Novedades"  # Inserta el número dinámico del título
+    # Buscar el título independiente de la diapositiva
+    titulo = None
 
-            # Formato del título
-            run.font.name = "Calibri"
-            run.font.size = Pt(28)
-            run.font.bold = True
-            run.font.color.rgb = RGBColor(27, 95, 167)
+    for shape in slide.shapes:
+        if shape.name == "titulo-Novedades":
+            titulo = shape
+            break
 
+    # Crear el cuadro de texto si no existe
+    if titulo is None:
+        titulo = slide.shapes.add_textbox(
+            titulo_original.left,
+            titulo_original.top,
+            titulo_original.width,
+            titulo_original.height
+        )
+        titulo.name = "titulo-Novedades"
+
+    # Escribir el título correspondiente
+    tf = titulo.text_frame
+    tf.clear()
+
+    p = tf.paragraphs[0]
+    p.alignment = PP_ALIGN.LEFT
+
+    run = p.add_run()
+    run.text = f"{numero}. Novedades"
+
+    # Formato del título
+    run.font.name = "Calibri"
+    run.font.size = Pt(28)
+    run.font.bold = True
+    run.font.color.rgb = RGBColor(27, 95, 167)
 
 # CALCULAR TAMAÑO DINÁMICO TEXTO
 
@@ -1547,7 +1881,6 @@ def calcular_tamano_bloque(novedades):
     
 
 # ACTUALIZAR DIAPOSITIVA NOVEDADES
-
 def actualizar_diapositiva_26(prs, turno):
 
     # Novedades ahora está después de las dos páginas nuevas.
@@ -1569,7 +1902,9 @@ def actualizar_diapositiva_26(prs, turno):
         ]
 
     MAX_POR_SLIDE = 4
-    BASE_TITULO = BASE_TITULO_NOVEDADES
+    BASE_TITULO = obtener_numero_seccion_actual(
+        BASE_TITULO_NOVEDADES
+    )
 
     # Divido las novedades en bloques de máximo 4.
     bloques = [
@@ -2001,7 +2336,6 @@ def procesar_imagenes(prs, CARPETA_IMAGENES):
             for shape in slide.shapes:
 
                 if shape.name.upper() == nombre_marco.upper():
-
                     marco_encontrado = True
 
                     # Elimina la imagen anterior si existe
@@ -2026,6 +2360,10 @@ def procesar_imagenes(prs, CARPETA_IMAGENES):
                     )
 
                     pic.name = f"imgAuto-{codigo}"
+                    if nombre_base == "Img-D7":
+                        pic.name = "imagen-D7"
+                    elif nombre_base == "Img-D7-1":
+                        pic.name = "imagen-D7-1"
 
                     total += 1
 
@@ -2175,7 +2513,152 @@ def exportar_pdf(ruta_pptx, ruta_pdf):
 
         print("Presentación abierta correctamente.")
 
-        # Exporto la presentación a PDF con intención de impresión.
+        # ==========================================
+        # CENTRAR IMAGEN D7 RESPECTO AL TEXTO VISIBLE
+        # ==========================================
+
+        slide_d7 = None
+
+        for s in presentation.Slides:
+            for shape in s.Shapes:
+                if shape.Name == "txt-D7":
+                    slide_d7 = s
+                    break
+            if slide_d7 is not None:
+                break
+
+        if slide_d7 is None:
+            raise Exception("No se encontró txt-D7.")
+
+        texto = slide_d7.Shapes("txt-D7")
+        imagen = slide_d7.Shapes("imagen-D7")
+
+        rango = texto.TextFrame2.TextRange
+
+        centro_texto = (
+            rango.BoundTop
+            + rango.BoundHeight / 2
+        )
+
+        imagen.Top = centro_texto - imagen.Height / 2
+
+        print("Imagen D7 centrada respecto al texto visible.")
+
+        # ==========================================
+        # CENTRAR IMAGEN D7-1 RESPECTO AL TEXTO
+        # ==========================================
+
+        slide_d7_1 = None
+
+        for s in presentation.Slides:
+            for shape in s.Shapes:
+                if shape.Name == "txt-D7-1":
+                    slide_d7_1 = s
+                    break
+            if slide_d7_1 is not None:
+                break
+
+        if slide_d7_1 is None:
+            raise Exception("No se encontró txt-D7-1.")
+
+        texto_1 = slide_d7_1.Shapes("txt-D7-1")
+        imagen_1 = slide_d7_1.Shapes("imagen-D7-1")
+        marco_1 = slide_d7_1.Shapes("imgMarco-D7-1")
+
+        rango_1 = texto_1.TextFrame2.TextRange
+
+        centro_texto_1 = (
+            rango_1.BoundTop
+            + rango_1.BoundHeight / 2
+        )
+
+        desplazamiento_1 = (
+            centro_texto_1
+            - (imagen_1.Top + imagen_1.Height / 2)
+        )
+
+        imagen_1.Top += desplazamiento_1
+        marco_1.Top += desplazamiento_1
+
+        print("✅ Imagen D7-1 centrada respecto al texto.")
+
+        # ==========================================
+        # AJUSTAR ÍNDICE D2 SOLO SI SE DESBORDA
+        # ==========================================
+
+        for slide in presentation.Slides:
+
+            if slide.CustomLayout.Name == "D2":
+
+                indice = slide.CustomLayout.Shapes("Indice-Txt")
+                marco = indice.TextFrame2
+                texto_indice = marco.TextRange
+
+                alto_disponible = (
+                    indice.Height
+                    - marco.MarginTop
+                    - marco.MarginBottom
+                )
+
+                alto_texto = texto_indice.BoundHeight
+
+                print("\n===== AJUSTE AUTOMÁTICO ÍNDICE D2 =====")
+                print("Alto disponible:", alto_disponible)
+                print("Alto inicial:", alto_texto)
+
+                # Si cabe, no modificar absolutamente nada
+                if alto_texto > alto_disponible:
+
+                    # PRIMER AJUSTE: reducir espacio entre párrafos
+                   """ texto_indice.ParagraphFormat.SpaceBefore = 7
+
+                    alto_texto = texto_indice.BoundHeight
+
+                    print("Espaciado reducido a 2 puntos.")
+                    print("Alto después del primer ajuste:", alto_texto)
+
+                    # SEGUNDO AJUSTE: reducir fuente solo si sigue desbordado
+                    if alto_texto > alto_disponible:
+
+                        texto_indice.Font.Size = 9.5
+
+                        alto_texto = texto_indice.BoundHeight
+
+                        print("Fuente reducida a 9.5 puntos.")
+                        print("Alto después del segundo ajuste:", alto_texto)"""
+                   # PRIMER AJUSTE: reducir espacio entre párrafos
+                texto_indice.ParagraphFormat.SpaceBefore = 7
+
+                alto_texto = texto_indice.BoundHeight
+
+                print("Espaciado reducido a 2 puntos.")
+                print("Alto después del primer ajuste:", alto_texto)
+
+                # SEGUNDO AJUSTE: reducir fuente solo si sigue desbordado
+                if alto_texto > alto_disponible:
+
+                    texto_indice.Font.Size = 9.5
+
+                    alto_texto = texto_indice.BoundHeight
+
+                    print("Fuente reducida a 9.5 puntos.")
+                    print("Alto después del segundo ajuste:", alto_texto)
+
+                    if alto_texto <= alto_disponible:
+                        print("✅ Índice ajustado correctamente.")
+                    else:
+                        print("⚠ El índice todavía se desborda.")
+
+                    presentation.Save()
+
+                else:
+                    print("✅ El índice cabe. No se modifica.")
+
+                print("=======================================\n")
+
+                break
+
+        # Exportar la presentación a PDF
         presentation.ExportAsFixedFormat(
             Path=os.path.abspath(ruta_pdf),
             FixedFormatType=2,
@@ -2184,6 +2667,7 @@ def exportar_pdf(ruta_pptx, ruta_pdf):
         )
 
         print("PDF exportado correctamente.")
+
 
     except Exception as e:
 
@@ -2211,8 +2695,6 @@ def exportar_pdf(ruta_pptx, ruta_pdf):
         # Liberar COM en el mismo hilo
         if com_inicializado:
             pythoncom.CoUninitialize()
-
-
 # GENERAR INFORME
 def generar_informe(turno_manual=None):
 
@@ -2294,6 +2776,10 @@ def generar_informe(turno_manual=None):
     if turno == "08_AM":
         actualizar_estadisticas_8am(prs)
 
+    # ACTUALIZAR ÍNDICE Y ELIMINAR DIAPOSITIVAS
+    actualizar_indice_y_titulos(prs)
+    eliminar_diapositivas_excluidas(prs)
+  
     # GENERAR NOMBRE DE ARCHIVO
     ahora = datetime.now()
     dia = ahora.day
@@ -2316,7 +2802,7 @@ def generar_informe(turno_manual=None):
     try:
         prs.save(ruta_pptx)
         print("Guardando PPT:", ruta_pptx)
-
+        
     except PermissionError as e:
         raise InformeError(
             f"No se pudo guardar el archivo {nombre_archivo}.pptx "

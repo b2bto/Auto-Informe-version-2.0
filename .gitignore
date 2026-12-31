@@ -2,7 +2,7 @@ venvNuse/
 __pycache__/
 *.pyc
 *.paint
-generar_informe.bkp.py
+generar_informe copy
 dist/
 salida/
 ~$*
